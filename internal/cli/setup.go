@@ -155,9 +155,7 @@ func runSetup(allSteps, skipOpen bool) error {
 	_, nodeModulesMissing := os.Stat(cwd + "/node_modules")
 	_, pkgJSONErr := os.Stat(cwd + "/package.json")
 	hasPackageJSON := pkgJSONErr == nil
-	_, lockMissing := os.Stat(cwd + "/package-lock.json")
-	_, shrinkMissing := os.Stat(cwd + "/npm-shrinkwrap.json")
-	hasLockFile := lockMissing == nil || shrinkMissing == nil
+	hasLockFile := len(nodeDet.Lockfiles(cwd)) > 0
 	buildScript := detectBuildScript(cwd + "/package.json")
 	// If the user opted into a worker that replaces the build (vite et al),
 	// pre-disable the build step. Still toggleable in the chooser.

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/geodro/lerd/internal/config"
 	"github.com/geodro/lerd/internal/envfile"
+	nodepkg "github.com/geodro/lerd/internal/node"
 	phpkg "github.com/geodro/lerd/internal/php"
 	"github.com/geodro/lerd/internal/podman"
 )
@@ -156,6 +158,20 @@ func Run(ctx context.Context, path string, fw *config.Framework) Response {
 	}
 	if c, ok := checkSlowRoutes(path); ok {
 		resp.add(c)
+	}
+	// Host-proxy checks: verify the dev server port is reachable, the
+	// command is resolvable, and dependencies are installed. Only runs
+	// when the site is registered as a host-proxy (HostPort > 0).
+	if site, err := config.FindSiteByPath(path); err == nil && site.IsHostProxy() {
+		if c, ok := checkHostProxyPort(site.HostPort); ok {
+			resp.add(c)
+		}
+		if c, ok := checkHostProxyCommand(ctx, path, site.HostCommand); ok {
+			resp.add(c)
+		}
+		if c, ok := checkHostProxyNodeModules(path); ok {
+			resp.add(c)
+		}
 	}
 	applyLabels(&resp)
 	return resp
@@ -804,7 +820,11 @@ func dependencyCheckTasks(ctx context.Context, path string, fw *config.Framework
 	}
 	if fileExists(filepath.Join(path, "package.json")) {
 		tasks = append(tasks, func() (Check, bool) { return checkNodeDeps(path), true })
-		tasks = append(tasks, func() (Check, bool) { return checkNodeAudit(ctx, path), true })
+		// npm audit requires package-lock.json which bun/pnpm projects don't
+		// produce. Skip it to avoid a misleading "Couldn't read npm audit output."
+		if !nodepkg.UsesBun(path) {
+			tasks = append(tasks, func() (Check, bool) { return checkNodeAudit(ctx, path), true })
+		}
 	}
 	return tasks
 }
@@ -905,10 +925,8 @@ func checkNodeDeps(path string) Check {
 	if !dirExists(filepath.Join(path, "node_modules")) {
 		return Check{Name: "node_deps", Status: StatusWarn, Detail: "Node dependencies aren't installed, run npm install.", Fix: FixNpmInstall}
 	}
-	for _, lock := range []string{"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"} {
-		if fileExists(filepath.Join(path, lock)) {
-			return Check{Name: "node_deps", Status: StatusOK}
-		}
+	if len(nodepkg.Lockfiles(path)) > 0 {
+		return Check{Name: "node_deps", Status: StatusOK}
 	}
 	return Check{Name: "node_deps", Status: StatusWarn, Detail: "No lockfile is committed, installs won't be reproducible."}
 }
@@ -995,6 +1013,82 @@ func plural(n int, one, many string) string {
 		return one
 	}
 	return many
+}
+
+// checkHostProxyPort verifies the dev server port is accepting TCP connections.
+// A host-proxy site whose port is unreachable means the dev server isn't running
+// or is bound to the wrong address.
+func checkHostProxyPort(port int) (Check, bool) {
+	if port <= 0 {
+		return Check{}, false
+	}
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
+	if err != nil {
+		return Check{
+			Name:   "host_proxy_port",
+			Status: StatusWarn,
+			Detail: fmt.Sprintf("Dev server on port %d is not reachable. Start it with `lerd worker start app` or run your dev command manually.", port),
+		}, true
+	}
+	conn.Close()
+	return Check{Name: "host_proxy_port", Status: StatusOK}, true
+}
+
+// checkHostProxyCommand verifies the host-proxy dev command is resolvable on
+// PATH. A missing command means the dev server can't start.
+func checkHostProxyCommand(ctx context.Context, cwd, command string) (Check, bool) {
+	if command == "" {
+		return Check{}, false
+	}
+	// Extract the base binary name from the command (e.g. "npm run dev" → "npm").
+	bin := command
+	if idx := strings.IndexByte(bin, ' '); idx > 0 {
+		bin = bin[:idx]
+	}
+	// Strip env prefix (e.g. "env PORT=3000 npm" → "npm").
+	if bin == "env" {
+		rest := strings.TrimSpace(command[3:])
+		if idx := strings.IndexByte(rest, ' '); idx > 0 {
+			bin = rest[:idx]
+		} else {
+			bin = rest
+		}
+	}
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, "sh", "-c", "command -v "+bin)
+	cmd.Dir = cwd
+	path := config.BinDir()
+	if existing := os.Getenv("PATH"); existing != "" {
+		path += string(os.PathListSeparator) + existing
+	}
+	cmd.Env = append(os.Environ(), "PATH="+path)
+	if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) == "" {
+		return Check{
+			Name:   "host_proxy_command",
+			Status: StatusWarn,
+			Detail: fmt.Sprintf("Dev command %q is not found on PATH. Install the required runtime or check your PATH.", bin),
+		}, true
+	}
+	return Check{Name: "host_proxy_command", Status: StatusOK}, true
+}
+
+// checkHostProxyNodeModules warns when node_modules is missing for a host-proxy
+// project, since the dev server can't start without installed dependencies.
+func checkHostProxyNodeModules(path string) (Check, bool) {
+	if !fileExists(filepath.Join(path, "package.json")) {
+		return Check{}, false
+	}
+	if dirExists(filepath.Join(path, "node_modules")) {
+		return Check{}, false // already OK
+	}
+	return Check{
+		Name:   "host_proxy_deps",
+		Status: StatusWarn,
+		Detail: "Node dependencies aren't installed. Run npm install before starting the dev server.",
+		Fix:    FixNpmInstall,
+	}, true
 }
 
 // runCapture runs a shell command in cwd with lerd's bin shims on PATH (so php,

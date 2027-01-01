@@ -137,7 +137,7 @@ func InstallDependencies(projectPath string, out io.Writer) error {
 // both stdout and stderr from the build; pass os.Stdout for CLI use or an
 // SSE writer to surface vite/webpack failures in the dashboard modal.
 func RunNpmScript(projectPath, script string, out io.Writer) error {
-	name, _ := jsPackageManager(projectPath)
+	name, _ := nodeDet.InstallInfo(projectPath)
 	var bin string
 	if name == "npm" {
 		bin = filepath.Join(config.BinDir(), "npm")
@@ -188,35 +188,8 @@ func jsNeedsInstall(projectPath string) bool {
 	if !hasFile(projectPath, "package.json") {
 		return false
 	}
-	marker, ref := jsInstallPaths(projectPath)
+	marker, ref := nodeDet.InstallMarker(projectPath)
 	return markerStale(marker, ref)
-}
-
-// jsInstallPaths returns the absolute paths to the install marker and the
-// lockfile reference for whichever JS package manager owns the project, in
-// the same preference order as jsPackageManager. The marker for npm is the
-// .package-lock.json snapshot npm writes inside node_modules; for pnpm we
-// use .modules.yaml, for yarn install-state.gz, and for bun the package
-// manager's own per-install lockfile inside node_modules. When no lockfile
-// is present the package.json itself is the reference (a manifest edit is
-// the only thing that can require a re-install).
-func jsInstallPaths(projectPath string) (marker, ref string) {
-	nm := filepath.Join(projectPath, "node_modules")
-	switch {
-	case hasFile(projectPath, "pnpm-lock.yaml"):
-		return filepath.Join(nm, ".modules.yaml"), filepath.Join(projectPath, "pnpm-lock.yaml")
-	case hasFile(projectPath, "yarn.lock"):
-		return filepath.Join(projectPath, ".yarn", "install-state.gz"), filepath.Join(projectPath, "yarn.lock")
-	case hasFile(projectPath, "bun.lockb"):
-		return filepath.Join(nm, ".bun-tag"), filepath.Join(projectPath, "bun.lockb")
-	case hasFile(projectPath, "bun.lock"):
-		return filepath.Join(nm, ".bun-tag"), filepath.Join(projectPath, "bun.lock")
-	case hasFile(projectPath, "package-lock.json"):
-		return filepath.Join(nm, ".package-lock.json"), filepath.Join(projectPath, "package-lock.json")
-	case hasFile(projectPath, "npm-shrinkwrap.json"):
-		return filepath.Join(nm, ".package-lock.json"), filepath.Join(projectPath, "npm-shrinkwrap.json")
-	}
-	return filepath.Join(nm, ".package-lock.json"), filepath.Join(projectPath, "package.json")
 }
 
 // markerStale returns true when the marker file is missing or older than
@@ -235,35 +208,13 @@ func markerStale(marker, ref string) bool {
 	return markerInfo.ModTime().Before(refInfo.ModTime())
 }
 
-// jsPackageManager returns the name and install args for the package
-// manager a project uses, picked from the presence of lockfiles.
-// Preference order mirrors each manager's lockfile being definitive:
-// pnpm-lock.yaml ▸ yarn.lock ▸ bun.lock(b) ▸ npm lockfile ▸ npm as fallback.
-func jsPackageManager(projectPath string) (name string, args []string) {
-	switch {
-	case hasFile(projectPath, "pnpm-lock.yaml"):
-		return "pnpm", []string{"install", "--frozen-lockfile"}
-	case hasFile(projectPath, "yarn.lock"):
-		// --immutable covers both yarn classic (v1) and berry (v2+); v1
-		// doesn't understand it but falls back to default install, which
-		// is what we want if the lockfile is already present.
-		return "yarn", []string{"install", "--immutable"}
-	case hasFile(projectPath, "bun.lockb"), hasFile(projectPath, "bun.lock"):
-		return "bun", []string{"install", "--frozen-lockfile"}
-	case hasFile(projectPath, "package-lock.json"), hasFile(projectPath, "npm-shrinkwrap.json"):
-		return "npm", []string{"ci", "--no-progress"}
-	default:
-		return "npm", []string{"install", "--no-progress"}
-	}
-}
-
 // runJSInstall resolves the chosen package manager's binary and runs the
 // install. For npm we use the lerd shim from BinDir so fnm's current Node
 // version wins; other managers go through PATH since lerd doesn't shim
 // them. Missing binary is logged and returned so the caller aggregates it
 // with other setup errors. out is forwarded to runIn.
 func runJSInstall(projectPath string, out io.Writer) error {
-	name, args := jsPackageManager(projectPath)
+	name, args := nodeDet.InstallInfo(projectPath)
 
 	var bin string
 	if name == "npm" {
@@ -283,6 +234,12 @@ func runJSInstall(projectPath string, out io.Writer) error {
 func hasFile(dir, name string) bool {
 	_, err := os.Stat(filepath.Join(dir, name))
 	return err == nil
+}
+
+// jsPackageManager is a thin wrapper around nodeDet.InstallInfo, kept for
+// backward compatibility with tests that call it directly.
+func jsPackageManager(projectPath string) (name string, args []string) {
+	return nodeDet.InstallInfo(projectPath)
 }
 
 func runIn(dir string, out io.Writer, name string, args ...string) error {

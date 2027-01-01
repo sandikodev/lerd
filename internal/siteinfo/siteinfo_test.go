@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/geodro/lerd/internal/config"
+	node "github.com/geodro/lerd/internal/node"
 )
 
 func setDataDir(t *testing.T) {
@@ -1078,6 +1079,49 @@ func TestEnrichFPM(t *testing.T) {
 		e.enrichFPM()
 		if e.FPMRunning {
 			t.Error("expected FPMRunning = false for stopped custom container")
+		}
+	})
+}
+
+// ── enrichVersions: Bun version detection ─────────────────────────────────
+
+func TestEnrichVersions_BunProjectDetectsBunVersion(t *testing.T) {
+	stubPodman(t)
+
+	// BunVersion() runs the bun binary; skip when bun is not installed.
+	if bv := node.BunVersion(); bv == "" {
+		t.Skip("bun not installed; skipping Bun version detection test")
+	}
+
+	dir := t.TempDir()
+	// Create a bun.lock file so UsesBun(dir) returns true.
+	if err := os.WriteFile(filepath.Join(dir, "bun.lock"), []byte(""), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("bun project detects bun version instead of node", func(t *testing.T) {
+		e := &EnrichedSite{Name: "bun-app", Path: dir}
+		s := config.Site{Name: "bun-app", Path: dir}
+		e.enrichVersions(s, nil, false)
+
+		if !e.NodeVersionChanged {
+			t.Error("NodeVersionChanged should be true for Bun project")
+		}
+		if e.NodeVersion == "" {
+			t.Error("NodeVersion should be non-empty (Bun version detected)")
+		}
+	})
+
+	t.Run("bun project preserves existing bun version", func(t *testing.T) {
+		e := &EnrichedSite{Name: "bun-app", Path: dir, NodeVersion: "1.3.14"}
+		s := config.Site{Name: "bun-app", Path: dir, NodeVersion: "1.3.14"}
+		e.enrichVersions(s, nil, false)
+
+		if e.NodeVersionChanged {
+			t.Error("NodeVersionChanged should be false when version unchanged")
+		}
+		if e.NodeVersion != "1.3.14" {
+			t.Errorf("NodeVersion = %q, want %q", e.NodeVersion, "1.3.14")
 		}
 	})
 }

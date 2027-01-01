@@ -179,6 +179,19 @@ func resolveSiteAndFramework(cwd string) (*config.Site, *config.Framework, strin
 		return site, fw, "", nil
 	}
 
+	// Host-proxy sites may lack a framework when linked before Node framework
+	// detection was added. Build a synthetic framework from the proxy config
+	// so 'lerd worker start app' and 'lerd worker stop app' work.
+	if site.IsHostProxy() && site.Framework == "" {
+		fw := &config.Framework{Name: "host-proxy", Label: "host proxy"}
+		if proj, _ := config.LoadProjectConfig(cwd); proj != nil && proj.Proxy != nil {
+			if w, ok := hostProxyWorker(proj.Proxy); ok {
+				fw.Workers = map[string]config.FrameworkWorker{"app": w}
+			}
+		}
+		return site, fw, "", nil
+	}
+
 	fwName := site.Framework
 	if fwName == "" {
 		return nil, nil, "", fmt.Errorf("site %q has no framework assigned — run 'lerd link' first", site.Name)

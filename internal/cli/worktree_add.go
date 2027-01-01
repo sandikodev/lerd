@@ -15,6 +15,7 @@ import (
 	"github.com/geodro/lerd/internal/config"
 	"github.com/geodro/lerd/internal/feedback"
 	gitpkg "github.com/geodro/lerd/internal/git"
+	"github.com/geodro/lerd/internal/node"
 	"github.com/spf13/cobra"
 )
 
@@ -124,25 +125,26 @@ type worktreeBuildChoice struct {
 }
 
 // ApplyWorktreeBuildChoice acts on a worktreeBuildChoice: starts the asset
-// worker (kind "worker"), runs `npm run <value>` (kind "script"), or does
+// worker (kind "worker"), runs the build script (kind "script"), or does
 // nothing (kind "skip"). Progress is written to log (may be nil).
 func ApplyWorktreeBuildChoice(site *config.Site, worktreePath string, choice worktreeBuildChoice, log io.Writer) {
+	prefix := node.ScriptPrefix(worktreePath)
 	switch choice.kind {
 	case "worker":
 		if err := WorkerStartForSite(site.Name, worktreePath, site.PHPVersion, choice.value, choice.worker, false); err != nil {
-			logf(log, "[WARN] failed to start %s: %v, run `lerd worker start %s` or `npm run build` manually.", choice.value, err, choice.value)
+			logf(log, "[WARN] failed to start %s: %v, run `lerd worker start %s` or a build script manually.", choice.value, err, choice.value)
 		} else {
 			logf(log, "Started %s, skipping build, it will provide assets.", choice.value)
 		}
 	case "script":
-		logf(log, "Running npm run %s...", choice.value)
+		logf(log, "Running %s%s...", prefix, choice.value)
 		if err := gitpkg.RunNpmScript(worktreePath, choice.value, log); err != nil {
-			logf(log, "[WARN] npm run %s failed: %v, first request will throw ViteManifestNotFoundException; rerun manually after fixing.", choice.value, err)
+			logf(log, "[WARN] %s%s failed: %v, first request will throw ViteManifestNotFoundException; rerun manually after fixing.", prefix, choice.value, err)
 		} else {
 			logf(log, "Frontend built.")
 		}
 	case "skip":
-		logf(log, "Skipping frontend asset build. Run `npm run dev` or `npm run build` in the worktree before the first request.")
+		logf(log, "Skipping frontend asset build. Run a dev server or build in the worktree before the first request.")
 	}
 }
 
@@ -183,20 +185,21 @@ func promptWorktreeBuild(site *config.Site, worktreePath string) worktreeBuildCh
 			defaultVal = val
 		}
 	}
+	prefix := node.ScriptPrefix(worktreePath)
 	for _, s := range scripts {
 		val := "script:" + s
-		options = append(options, huh.NewOption("npm run "+s, val))
+		options = append(options, huh.NewOption(prefix+s, val))
 		if defaultVal == "" {
 			defaultVal = val
 		}
 	}
-	options = append(options, huh.NewOption("Skip — I'll run npm run dev (or build) myself", "skip"))
+	options = append(options, huh.NewOption("Skip — I'll run the build myself", "skip"))
 
 	picked := defaultVal
 	form := huh.NewForm(huh.NewGroup(
 		huh.NewSelect[string]().
 			Title("Build the worktree's frontend assets?").
-			Description("Skipping means the first request will throw ViteManifestNotFoundException until you run a build or `npm run dev`.").
+			Description("Skipping means the first request will throw ViteManifestNotFoundException until you run a build or dev server.").
 			Options(options...).
 			Value(&picked),
 	))

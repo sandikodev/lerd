@@ -2883,6 +2883,18 @@ func envFileFromQuery(r *http.Request, defaultFile string) (string, bool) {
 	return f, true
 }
 
+// resolveDomainInput resolves a user-supplied domain name: bare labels get the
+// TLD appended (e.g. "myapp" → "myapp.test"), while full domains that already
+// contain a dot are kept as-is (e.g. "custom.domain.com"). This supports both
+// regular TLD domains and external host_aliases for multi-tenant development.
+func resolveDomainInput(input, tld string) string {
+	input = strings.ToLower(strings.TrimSpace(input))
+	if strings.Contains(input, ".") {
+		return input
+	}
+	return input + "." + tld
+}
+
 // resolveEnvTarget resolves the branch directory and the target env file for a
 // site env request, shared by all five /env endpoints so they agree on the file
 // set. It writes the error and returns ok=false when the branch dir is unknown
@@ -4002,7 +4014,7 @@ func handleSiteAction(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, SiteActionResponse{Error: "loading config: " + cfgErr.Error()})
 			return
 		}
-		fullDomain := strings.ToLower(domainName) + "." + cfg.DNS.TLD
+		fullDomain := resolveDomainInput(domainName, cfg.DNS.TLD)
 		if site.HasDomain(fullDomain) {
 			writeJSON(w, SiteActionResponse{Error: "site already has domain " + fullDomain})
 			return
@@ -4026,6 +4038,7 @@ func handleSiteAction(w http.ResponseWriter, r *http.Request) {
 			_ = certs.ReissueCertForWorktree(*site)
 		}
 		_ = podman.WriteContainerHosts()
+		_ = dns.WriteDnsmasqConfig(config.DnsmasqDir())
 		_ = nginx.Reload()
 		if err := siteops.SyncEnvIfPrimaryChanged(site, oldPrimary); err != nil {
 			fmt.Fprintf(os.Stderr, "lerd-ui: syncing .env to new primary domain: %v\n", err)
@@ -4044,8 +4057,8 @@ func handleSiteAction(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, SiteActionResponse{Error: "loading config: " + cfgErr.Error()})
 			return
 		}
-		oldDomain := strings.ToLower(oldName) + "." + cfg.DNS.TLD
-		newDomain := strings.ToLower(newName) + "." + cfg.DNS.TLD
+		oldDomain := resolveDomainInput(oldName, cfg.DNS.TLD)
+		newDomain := resolveDomainInput(newName, cfg.DNS.TLD)
 		if !site.HasDomain(oldDomain) {
 			writeJSON(w, SiteActionResponse{Error: "site does not have domain " + oldDomain})
 			return
@@ -4076,6 +4089,7 @@ func handleSiteAction(w http.ResponseWriter, r *http.Request) {
 			_ = certs.ReissueCertForWorktree(*site)
 		}
 		_ = podman.WriteContainerHosts()
+		_ = dns.WriteDnsmasqConfig(config.DnsmasqDir())
 		_ = nginx.Reload()
 		if err := siteops.SyncEnvIfPrimaryChanged(site, oldPrimary); err != nil {
 			fmt.Fprintf(os.Stderr, "lerd-ui: syncing .env to new primary domain: %v\n", err)
@@ -4098,7 +4112,7 @@ func handleSiteAction(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, SiteActionResponse{Error: "loading config: " + cfgErr.Error()})
 			return
 		}
-		fullDomain := strings.ToLower(domainName) + "." + cfg.DNS.TLD
+		fullDomain := resolveDomainInput(domainName, cfg.DNS.TLD)
 
 		// If the domain isn't in the registered list, it might still be in the
 		// project's .lerd.yaml as a conflict-filtered entry. Remove it from
@@ -4156,6 +4170,7 @@ func handleSiteAction(w http.ResponseWriter, r *http.Request) {
 			_ = certs.ReissueCertForWorktree(*site)
 		}
 		_ = podman.WriteContainerHosts()
+		_ = dns.WriteDnsmasqConfig(config.DnsmasqDir())
 		_ = nginx.Reload()
 		if err := siteops.SyncEnvIfPrimaryChanged(site, oldPrimary); err != nil {
 			fmt.Fprintf(os.Stderr, "lerd-ui: syncing .env to new primary domain: %v\n", err)
@@ -5357,15 +5372,12 @@ func laravelAppName(frameworkName, sitePath string) string {
 // siteHasEnv reports whether the site root contains a .env file. Cheap,
 // stat-only check used to decide whether to surface the Env tab in the UI.
 // projectJSRuntime returns the .lerd.yaml js_runtime pin ("bun"/"node") for a
-// site path, or "" when unset. LoadProjectConfig is cached so this is cheap.
+// site path, or "" when unset. Delegates to lerdNode.JSRuntime for normalization.
 func projectJSRuntime(sitePath string) string {
 	if sitePath == "" {
 		return ""
 	}
-	if proj, err := config.LoadProjectConfig(sitePath); err == nil && proj != nil {
-		return proj.JSRuntime
-	}
-	return ""
+	return lerdNode.JSRuntime(sitePath)
 }
 
 // frameworkEnvFile resolves the dotenv file a framework actually reads, relative
@@ -5724,7 +5736,7 @@ func worktreeBuildOptions(site *config.Site) []labeledOption {
 		opts = append(opts, labeledOption{Value: "worker:" + name, Label: "Use " + label + " (asset worker)"})
 	}
 	for _, s := range cli.AvailableBuildScripts(site.Path) {
-		opts = append(opts, labeledOption{Value: "script:" + s, Label: "npm run " + s})
+		opts = append(opts, labeledOption{Value: "script:" + s, Label: lerdNode.ScriptPrefix(site.Path) + s})
 	}
 	opts = append(opts, labeledOption{Value: "skip", Label: "Skip, I'll build the assets myself"})
 	return opts

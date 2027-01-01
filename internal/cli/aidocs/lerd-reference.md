@@ -31,9 +31,10 @@ Read `diag` `action: "status"` for `dns.tld` and `dns.enabled` instead of assumi
 Twelve grouped tools, each selecting behaviour via `action`.
 
 #### `site` — sites and their configuration
-Actions: `list` (discover sites — CALL FIRST), `link`, `unlink`, `domain_add`, `domain_remove`, `group_assign`, `group_unassign`, `group_label`, `group_db`, `group_list`, `tls_enable`, `tls_disable`, `tls_renew`, `php`, `node`, `pause`, `unpause`, `restart`, `rebuild`, `runtime`, `nginx_read`, `nginx_write`, `nginx_reset`, `park`, `unpark`.
+Actions: `list` (discover sites — CALL FIRST), `link`, `unlink`, `domain_add`, `domain_remove`, `host_alias_add`, `host_alias_remove`, `group_assign`, `group_unassign`, `group_label`, `group_db`, `group_list`, `tls_enable`, `tls_disable`, `tls_renew`, `php`, `node`, `pause`, `unpause`, `restart`, `rebuild`, `runtime`, `nginx_read`, `nginx_write`, `nginx_reset`, `park`, `unpark`.
 - `link` registers a directory; non-PHP sites need `.lerd.yaml` `container.port` + a Containerfile first, or they register as PHP (wrong)
 - `domain_*` take a domain without the `.test` TLD; you can't remove the last domain
+- `host_alias_*` add/remove extra hostnames for a site (stored in `.lerd.yaml` `host_aliases`, merged into the site's domains on next `link`); bare labels get `.test` appended, full domains with a trailing dot are kept as-is
 - `group_*` nest a secondary site under a main's subdomain (one level deep): they identify the secondary by `path` (defaults to cwd), not by `site`; `group_assign` with `main` + `label` (+ optional `share_db`), `group_db` = share|separate
 - a group secondary follows its main's HTTPS: `group_assign` under a secured main secures the secondary, `tls_enable` on a main secures its secondaries too, and `tls_disable` on a secondary is refused while its main is secured (the main's `*.<main>` wildcard would answer the subdomain and serve the main's app). Disable the main's TLS first
 - certificates renew themselves before they expire; `tls_renew` forces it by hand for one site

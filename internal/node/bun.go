@@ -93,6 +93,89 @@ func PackageManager(dir string) string {
 	}
 }
 
+// ScriptPrefix returns the command prefix for running a package.json script in
+// dir, e.g. "bun run ", "pnpm run ", "yarn run ", or "npm run ". This is the
+// single source of truth for script invocation labels across the CLI, TUI, web
+// UI, and MCP surfaces.
+func ScriptPrefix(dir string) string {
+	if UsesBun(dir) {
+		return "bun run "
+	}
+	switch PackageManager(dir) {
+	case "pnpm":
+		return "pnpm run "
+	case "yarn":
+		return "yarn run "
+	default:
+		return "npm run "
+	}
+}
+
+// Lockfiles returns the lockfile names that exist in dir, in canonical order.
+// Used by sitedoctor and git worktree code to check whether a lockfile is
+// committed or to decide when a re-install is needed.
+func Lockfiles(dir string) []string {
+	var locks []string
+	switch {
+	case fileInDir(dir, "bun.lockb"):
+		locks = append(locks, "bun.lockb")
+	case fileInDir(dir, "bun.lock"):
+		locks = append(locks, "bun.lock")
+	case fileInDir(dir, "pnpm-lock.yaml"):
+		locks = append(locks, "pnpm-lock.yaml")
+	case fileInDir(dir, "yarn.lock"):
+		locks = append(locks, "yarn.lock")
+	case fileInDir(dir, "package-lock.json"):
+		locks = append(locks, "package-lock.json")
+	case fileInDir(dir, "npm-shrinkwrap.json"):
+		locks = append(locks, "npm-shrinkwrap.json")
+	}
+	return locks
+}
+
+// InstallInfo returns the package manager binary name and frozen-install args
+// for the project in dir. The caller should resolve the binary via LookPath or
+// the lerd bin dir. This replaces the duplicate jsPackageManager logic that was
+// scattered across git/copy.go.
+func InstallInfo(dir string) (name string, args []string) {
+	switch {
+	case fileInDir(dir, "bun.lockb"), fileInDir(dir, "bun.lock"):
+		return "bun", []string{"install", "--frozen-lockfile"}
+	case fileInDir(dir, "pnpm-lock.yaml"):
+		return "pnpm", []string{"install", "--frozen-lockfile"}
+	case fileInDir(dir, "yarn.lock"):
+		return "yarn", []string{"install", "--immutable"}
+	case fileInDir(dir, "package-lock.json"), fileInDir(dir, "npm-shrinkwrap.json"):
+		return "npm", []string{"ci", "--no-progress"}
+	default:
+		return "npm", []string{"install", "--no-progress"}
+	}
+}
+
+// InstallMarker returns the install marker file and the reference file (the
+// lockfile or package.json fallback) for dir. A stale or missing marker means
+// node_modules needs rehydration. This replaces the duplicate jsInstallPaths
+// logic that was in git/copy.go.
+func InstallMarker(dir string) (marker, ref string) {
+	nm := filepath.Join(dir, "node_modules")
+	switch {
+	case fileInDir(dir, "bun.lockb"):
+		return filepath.Join(nm, ".bun-tag"), filepath.Join(dir, "bun.lockb")
+	case fileInDir(dir, "bun.lock"):
+		return filepath.Join(nm, ".bun-tag"), filepath.Join(dir, "bun.lock")
+	case fileInDir(dir, "pnpm-lock.yaml"):
+		return filepath.Join(nm, ".modules.yaml"), filepath.Join(dir, "pnpm-lock.yaml")
+	case fileInDir(dir, "yarn.lock"):
+		return filepath.Join(filepath.Dir(nm), ".yarn", "install-state.gz"), filepath.Join(dir, "yarn.lock")
+	case fileInDir(dir, "package-lock.json"):
+		return filepath.Join(nm, ".package-lock.json"), filepath.Join(dir, "package-lock.json")
+	case fileInDir(dir, "npm-shrinkwrap.json"):
+		return filepath.Join(nm, ".package-lock.json"), filepath.Join(dir, "npm-shrinkwrap.json")
+	default:
+		return filepath.Join(nm, ".package-lock.json"), filepath.Join(dir, "package.json")
+	}
+}
+
 func fileInDir(dir, name string) bool {
 	_, err := os.Stat(filepath.Join(dir, name))
 	return err == nil

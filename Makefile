@@ -6,6 +6,11 @@ BUILD_DIR   = ./build
 INSTALL_DIR = $(HOME)/.local/bin
 UI_DIR      = internal/ui/web
 
+# Suppress the deprecated app_indicator_new warning from the third-party
+# getlantern/systray module (the Ayatana header marks it deprecated but the
+# module still calls it).  Exported so every CGO compilation inherits it.
+export CGO_CFLAGS = -Wno-deprecated-declarations
+
 # JS runtime for the web UI build. Prefer npm (when lerd manages Node), fall
 # back to bun so lerd can be built on a host where Node is unmanaged. Checks
 # ~/.bun/bin too since the bun installer may leave it off a non-login PATH.

@@ -86,6 +86,53 @@ func TestRunsVite(t *testing.T) {
 	}
 }
 
+func TestStripEnvPrefix(t *testing.T) {
+	cases := []struct {
+		input, want string
+	}{
+		{"env PORT=5200 HOST=169.254.1.2 bun run dev", "bun run dev"},
+		{"env PORT=5200 bun run dev", "bun run dev"},
+		{"env PORT=3000 npm run start", "npm run start"},
+		{"bun run dev", "bun run dev"},
+		{"npm run dev", "npm run dev"},
+		{"vite --host", "vite --host"},
+		{"env A=1 B=2 C=3 cmd arg1 arg2", "cmd arg1 arg2"},
+		{"env PORT=5200 HOST=169.254.1.2", ""},
+		{"", ""},
+	}
+	for _, c := range cases {
+		if got := stripEnvPrefix(c.input); got != c.want {
+			t.Errorf("stripEnvPrefix(%q) = %q, want %q", c.input, got, c.want)
+		}
+	}
+}
+
+func TestRunsVite_envWrapped(t *testing.T) {
+	m := &packageManifest{Scripts: map[string]string{"dev": "vite dev --host"}}
+	cases := []struct {
+		manifest *packageManifest
+		command  string
+		want     bool
+	}{
+		// env-wrapped commands: the core bug — stripEnvPrefix must peel the
+		// prefix before runsVite checks for "vite" or resolves the script name.
+		{m, "env PORT=5200 HOST=169.254.1.2 bun run dev", true},
+		{m, "env PORT=5200 bun run dev", true},
+		{m, "env PORT=5200 npm run start:dev", false},
+		{m, "env PORT=5200 vite --host", true},
+		// bare commands still work as before.
+		{m, "bun run dev", true},
+		{m, "npm run start:dev", false},
+		{nil, "env PORT=5200 vite", true},
+		{nil, "env PORT=5200 bun run dev", false},
+	}
+	for _, c := range cases {
+		if got := c.manifest.runsVite(c.command); got != c.want {
+			t.Errorf("runsVite(%q) = %v, want %v", c.command, got, c.want)
+		}
+	}
+}
+
 func TestHostProxyGate(t *testing.T) {
 	cases := []struct {
 		name                                 string

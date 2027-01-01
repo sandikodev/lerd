@@ -373,5 +373,26 @@ func WriteDnsmasqConfigDual(dir, v4Target, v6Target string) error {
 		fmt.Fprintf(&sb, "address=/.test/%s\n", v6Target)
 	}
 
+	// Add individual address entries for external domains (host_aliases)
+	// that don't match the managed TLD. This lets dnsmasq resolve custom
+	// domains like "shop.client.com" to the local nginx.
+	if reg, err := config.LoadSites(); err == nil && reg != nil {
+		tldSuffix := ".test"
+		if cfg, cfgErr := config.LoadGlobal(); cfgErr == nil && cfg != nil && cfg.DNS.TLD != "" {
+			tldSuffix = "." + cfg.DNS.TLD
+		}
+		seen := make(map[string]bool)
+		for _, site := range reg.Sites {
+			for _, domain := range site.Domains {
+				// Only add domains that don't end with the managed TLD
+				// (those are already handled by the wildcard above).
+				if !strings.HasSuffix(domain, tldSuffix) && !seen[domain] {
+					fmt.Fprintf(&sb, "address=/%s/%s\n", domain, v4Target)
+					seen[domain] = true
+				}
+			}
+		}
+	}
+
 	return os.WriteFile(filepath.Join(dir, "lerd.conf"), []byte(sb.String()), 0644)
 }

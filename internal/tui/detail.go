@@ -684,7 +684,11 @@ func siteRuntimeLine(site *siteinfo.EnrichedSite) string {
 	}
 	info := dimStyle.Render("php: ") + php
 	if site.NodeVersion != "" {
-		info += dimStyle.Render("  node: ") + site.NodeVersion
+		rtLabel := "node"
+		if site.JSRuntime == "bun" {
+			rtLabel = "bun"
+		}
+		info += dimStyle.Render("  "+rtLabel+": ") + site.NodeVersion
 	}
 	if site.FrameworkLabel != "" {
 		info += dimStyle.Render("  fw: ") + site.FrameworkLabel

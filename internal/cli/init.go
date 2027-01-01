@@ -14,6 +14,7 @@ import (
 	"github.com/geodro/lerd/internal/config"
 	"github.com/geodro/lerd/internal/envfile"
 	"github.com/geodro/lerd/internal/feedback"
+	"github.com/geodro/lerd/internal/nodedetect"
 	phpPkg "github.com/geodro/lerd/internal/php"
 	"github.com/geodro/lerd/internal/podman"
 	"github.com/spf13/cobra"
@@ -728,7 +729,16 @@ func buildProjectServices(selectedServices []string, defaults *config.ProjectCon
 // services.
 func runHostProxyWizard(cwd string, defaults *config.ProjectConfig, gcfg *config.GlobalConfig) (*config.ProjectConfig, error) {
 	manifest := readPackageManifest(cwd)
-	devScripts := manifest.devScripts()
+	devScripts := manifest.devScripts(cwd)
+
+	// Detect the specific Node.js framework (e.g. "Qwik City", "Next.js")
+	// so the wizard title confirms what was found instead of just "Node.js".
+	nd := nodedetect.Detect(cwd)
+	frameworkName, frameworkLabel := "", ""
+	if nd != nil && nd.Framework != nil {
+		frameworkName = nd.Framework.Name
+		frameworkLabel = nd.Framework.Label
+	}
 
 	// Default command: a saved one wins, else the first detected dev script,
 	// else a runtime-appropriate guess. Blank is allowed (proxy-only mode).
@@ -747,9 +757,12 @@ func runHostProxyWizard(cwd string, defaults *config.ProjectConfig, gcfg *config
 	if len(devScripts) > 0 {
 		commandDesc = "Detected scripts: " + strings.Join(devScripts, ", ") + ". Blank = run it yourself."
 	}
+	if frameworkLabel != "" {
+		commandDesc = fmt.Sprintf("Detected %s project. %s", frameworkLabel, commandDesc)
+	}
 
 	// Port default: a saved one wins, else parse a --port from the command, else
-	// auto-assign the next free dev-server port.
+	// auto-assign the next free dev-server port using the framework's default.
 	port := 0
 	if defaults.Proxy != nil && defaults.Proxy.Port > 0 {
 		port = defaults.Proxy.Port
@@ -762,7 +775,7 @@ func runHostProxyWizard(cwd string, defaults *config.ProjectConfig, gcfg *config
 			if s, err := config.FindSiteByPath(cwd); err == nil {
 				siteName = s.Name
 			}
-			port = allocateHostPort(defaultDevServerPort, siteName)
+			port = allocateHostPort(LerdDevPortMin, siteName)
 		}
 	}
 	portStr := strconv.Itoa(port)
@@ -830,12 +843,14 @@ func runHostProxyWizard(cwd string, defaults *config.ProjectConfig, gcfg *config
 	}
 
 	return &config.ProjectConfig{
-		Secured:     persistedSecured(secured, httpsAvailable, defaults.Secured),
-		Services:    buildProjectServices(selectedServices, defaults),
-		Proxy:       &config.ProxyConfig{Command: command, Port: port, SSL: false},
-		AppURL:      defaults.AppURL,
-		Domains:     defaults.Domains,
-		NodeVersion: defaults.NodeVersion,
+		Secured:            persistedSecured(secured, httpsAvailable, defaults.Secured),
+		Services:           buildProjectServices(selectedServices, defaults),
+		Proxy:              &config.ProxyConfig{Command: command, Port: port, SSL: false},
+		AppURL:             defaults.AppURL,
+		Domains:            defaults.Domains,
+		NodeVersion:        defaults.NodeVersion,
+		NodeFramework:      frameworkName,
+		NodeFrameworkLabel: frameworkLabel,
 	}, nil
 }
 

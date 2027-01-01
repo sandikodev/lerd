@@ -401,3 +401,101 @@ func TestWorkerStartForSite_worktreeUnitNaming(t *testing.T) {
 		t.Errorf("expected per-worktree unit name lerd-vite-mysite-<dir>, got: %v", names)
 	}
 }
+
+// TestWriteHostWorkerUnitFile_vitePortInjection verifies that when a Vite
+// project's command is wrapped in an env prefix (env PORT=5200 bun run dev),
+// the generated systemd unit appends --port=5200 AFTER the Bunify/fnm
+// wrapping so Vite actually binds the port nginx expects.
+func TestWriteHostWorkerUnitFile_vitePortInjection(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	t.Setenv("XDG_DATA_HOME", tmp)
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	bunBinDir := filepath.Join(home, ".bun", "bin")
+	os.MkdirAll(bunBinDir, 0755)
+	os.WriteFile(filepath.Join(bunBinDir, "bun"), []byte("#!/bin/sh"), 0755)
+
+	binDir := filepath.Join(tmp, "lerd", "bin")
+	os.MkdirAll(binDir, 0755)
+
+	// Create a Vite project: package.json with a "dev" script containing "vite".
+	sitePath := t.TempDir()
+	os.WriteFile(filepath.Join(sitePath, "bun.lockb"), []byte("x"), 0644)
+	os.WriteFile(filepath.Join(sitePath, "package.json"), []byte(`{"scripts":{"dev":"vite dev --host"}}`), 0644)
+
+	// Command as buildHostProxyCommandPort produces it: env-wrapped.
+	command := "env PORT=5200 HOST=169.254.1.2 bun run dev"
+	changed, err := writeWorkerUnitFile(
+		"lerd-vite-mysite", "Dev Server", "mysite",
+		sitePath, "", command,
+		"always", "", "", true,
+	)
+	if err != nil {
+		t.Fatalf("writeWorkerUnitFile (host, vite): %v", err)
+	}
+	if !changed {
+		t.Error("first write reported changed=false, want true")
+	}
+
+	unitPath := filepath.Join(tmp, "systemd", "user", "lerd-vite-mysite.service")
+	data, err := os.ReadFile(unitPath)
+	if err != nil {
+		t.Fatalf("read unit: %v", err)
+	}
+	unit := string(data)
+
+	if !strings.Contains(unit, "--port=5200") {
+		t.Errorf("systemd unit must contain --port=5200 for Vite; got:\n%s", unit)
+	}
+	if !strings.Contains(unit, "bun run dev") {
+		t.Errorf("systemd unit must contain the original bun run dev command; got:\n%s", unit)
+	}
+}
+
+// TestWriteHostWorkerUnitFile_nonViteNoPortFlag verifies that a non-Vite
+// command (e.g. "php artisan serve") does NOT get a spurious --port flag.
+func TestWriteHostWorkerUnitFile_nonViteNoPortFlag(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	t.Setenv("XDG_DATA_HOME", tmp)
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	bunBinDir := filepath.Join(home, ".bun", "bin")
+	os.MkdirAll(bunBinDir, 0755)
+	os.WriteFile(filepath.Join(bunBinDir, "bun"), []byte("#!/bin/sh"), 0755)
+
+	binDir := filepath.Join(tmp, "lerd", "bin")
+	os.MkdirAll(binDir, 0755)
+
+	// Non-Vite project (package.json with a non-vite dev script).
+	sitePath := t.TempDir()
+	os.WriteFile(filepath.Join(sitePath, "bun.lockb"), []byte("x"), 0644)
+	os.WriteFile(filepath.Join(sitePath, "package.json"), []byte(`{"scripts":{"dev":"node server.js"}}`), 0644)
+
+	command := "env PORT=5200 HOST=169.254.1.2 bun run dev"
+	changed, err := writeWorkerUnitFile(
+		"lerd-app-mysite", "Dev Server", "mysite",
+		sitePath, "", command,
+		"always", "", "", true,
+	)
+	if err != nil {
+		t.Fatalf("writeWorkerUnitFile (host, non-vite): %v", err)
+	}
+	if !changed {
+		t.Error("first write reported changed=false, want true")
+	}
+
+	unitPath := filepath.Join(tmp, "systemd", "user", "lerd-app-mysite.service")
+	data, err := os.ReadFile(unitPath)
+	if err != nil {
+		t.Fatalf("read unit: %v", err)
+	}
+	unit := string(data)
+
+	if strings.Contains(unit, "--port") {
+		t.Errorf("non-Vite command must NOT get --port flag; got:\n%s", unit)
+	}
+}

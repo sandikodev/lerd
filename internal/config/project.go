@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -54,10 +55,12 @@ type ProjectConfig struct {
 	// and opts out of the no-Node bun fallback. Empty auto-detects bun from a
 	// bun.lockb / bunfig.toml / packageManager field. Use "node" for apps bun
 	// can't run (e.g. NestJS with native addons). See node.UsesBun.
-	JSRuntime        string     `yaml:"js_runtime,omitempty"`
-	Framework        string     `yaml:"framework,omitempty"`
-	FrameworkVersion string     `yaml:"framework_version,omitempty"`
-	FrameworkDef     *Framework `yaml:"framework_def,omitempty"`
+	JSRuntime          string     `yaml:"js_runtime,omitempty"`
+	NodeFramework      string     `yaml:"node_framework,omitempty"`
+	NodeFrameworkLabel string     `yaml:"node_framework_label,omitempty"`
+	Framework          string     `yaml:"framework,omitempty"`
+	FrameworkVersion   string     `yaml:"framework_version,omitempty"`
+	FrameworkDef       *Framework `yaml:"framework_def,omitempty"`
 	// PublicDir overrides the framework's default document-root subdirectory
 	// for this project, e.g. "public_html" for a Laravel skeleton that doesn't
 	// use the conventional "public/" folder. Empty means use the framework
@@ -96,6 +99,14 @@ type ProjectConfig struct {
 	// FrankenPHP container in worker mode. Framework-specific entrypoints
 	// decide whether this flag is honoured.
 	RuntimeWorker bool `yaml:"runtime_worker,omitempty"`
+	// HostAliases lists additional hostnames (full domain or just the label)
+	// that should resolve to this site alongside the primary domains. Useful
+	// for multi-tenant SaaS development where custom domains outside the
+	// managed TLD need to be tested locally. Aliases are added to the site's
+	// domains list during link, so nginx, DNS, and container hosts all pick
+	// them up automatically. Each entry may be a bare label ("tenant-a") which
+	// gets the project TLD appended, or a full domain ("custom-domain.com").
+	HostAliases []string `yaml:"host_aliases,omitempty"`
 	// DBIsolated, when true on a worktree's .lerd.yaml, opts the worktree
 	// into its own database (named <parent_db>_<sanitized_branch>) so
 	// migrations don't bleed into the parent. Off by default.
@@ -139,7 +150,7 @@ func (c *ProjectConfig) IsEmpty() bool {
 		c.AppURL == "" && c.DB.Service == "" && c.DB.Database == "" &&
 		c.Container == nil && c.Proxy == nil && c.Runtime == "" && !c.RuntimeWorker &&
 		!c.DBIsolated && len(c.EnvOverrides) == 0 && c.RequestTimeout == 0 && c.Stripe == nil &&
-		c.MCPInject == nil
+		c.MCPInject == nil && len(c.HostAliases) == 0
 }
 
 // Validate reports configuration that can't be honoured. A site is either a
@@ -410,6 +421,9 @@ func cloneProjectConfig(in *ProjectConfig) *ProjectConfig {
 	if in.Domains != nil {
 		out.Domains = append([]string(nil), in.Domains...)
 	}
+	if in.HostAliases != nil {
+		out.HostAliases = append([]string(nil), in.HostAliases...)
+	}
 	if in.Services != nil {
 		out.Services = append([]ProjectService(nil), in.Services...)
 	}
@@ -486,4 +500,18 @@ func normalizeProjectConfig(cfg *ProjectConfig) {
 	sort.Slice(cfg.Services, func(i, j int) bool { return cfg.Services[i].Name < cfg.Services[j].Name })
 	sort.Strings(cfg.Workers)
 	sort.Strings(cfg.ReloadWorkers)
+	sort.Strings(cfg.HostAliases)
+}
+
+// ResolveHostAlias resolves a host alias input into a full domain. Bare labels
+// (no dots) get the TLD appended; full domains (containing a dot) are kept
+// as-is. This is the shared resolution rule used by lerd link, MCP
+// domain_add/host_alias_add, and the dashboard DomainModal.
+func ResolveHostAlias(input, tld string) string {
+	lower := strings.ToLower(strings.TrimSpace(input))
+	tldSuffix := "." + tld
+	if strings.Contains(lower, ".") || strings.HasSuffix(lower, tldSuffix) {
+		return lower
+	}
+	return lower + tldSuffix
 }

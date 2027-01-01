@@ -7,11 +7,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/huh"
 	"github.com/geodro/lerd/internal/certs"
 	"github.com/geodro/lerd/internal/config"
 	"github.com/geodro/lerd/internal/feedback"
 	gitpkg "github.com/geodro/lerd/internal/git"
 	"github.com/geodro/lerd/internal/nginx"
+	nodePkg "github.com/geodro/lerd/internal/node"
+	"github.com/geodro/lerd/internal/nodedetect"
 	phpDet "github.com/geodro/lerd/internal/php"
 	"github.com/geodro/lerd/internal/podman"
 	"github.com/geodro/lerd/internal/siteops"
@@ -50,6 +53,18 @@ var (
 // the user's explicit action is the consent.
 var linkAssumeYes bool
 
+// linkDryRun previews what lerd link would do without writing anything.
+var linkDryRun bool
+
+// linkVerbose shows extra detail during link (detection tier, port source, command transformation).
+var linkVerbose bool
+
+// linkHostAliases holds additional hostnames passed via --host-alias flags on
+// `lerd link`. Each entry may be a bare label (gets the project TLD appended)
+// or a full domain (kept as-is). Merged into the site's domain list alongside
+// host_aliases from .lerd.yaml.
+var linkHostAliases []string
+
 // presetVersionSuffix returns " (5.7)" for a non-empty version, otherwise "".
 func presetVersionSuffix(version string) string {
 	if version == "" {
@@ -70,7 +85,125 @@ func NewLinkCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&linkAssumeYes, "yes", false, "Approve a host-proxy dev command without the confirmation prompt")
+	cmd.Flags().BoolVar(&linkDryRun, "dry-run", false, "Preview what lerd link would do without writing anything")
+	cmd.Flags().BoolVarP(&linkVerbose, "verbose", "v", false, "Show extra detail (detection tier, port source, command transformation)")
+	cmd.Flags().StringArrayVar(&linkHostAliases, "host-alias", nil, "Additional hostname for this site (repeatable). Bare labels get the TLD appended; full domains are kept as-is.")
 	return cmd
+}
+
+// runLinkDryRun previews what lerd link would do without writing anything.
+// Detection, port allocation, and file-system writes are all skipped; only the
+// read-only detection path runs so the output reflects reality.
+func runLinkDryRun(cwd string, args []string) error {
+	proj, _ := config.LoadProjectConfig(cwd)
+	hasConfig := proj != nil && !proj.IsEmpty()
+
+	// Derive the site name the same way runLink does.
+	baseName := ""
+	if len(args) > 0 {
+		baseName = args[0]
+	}
+	if baseName == "" {
+		baseName = filepath.Base(cwd)
+	}
+
+	fmt.Println()
+	fmt.Println(feedback.Title("DRY RUN"))
+	fmt.Println("  Nothing will be written. Run without --dry-run to apply.")
+	fmt.Println()
+
+	// --- re-link: already has .lerd.yaml ---
+	if hasConfig {
+		siteName := baseName
+		domains := proj.Domains
+		if len(domains) == 0 {
+			domains = []string{siteName}
+		}
+		primary := domains[0]
+		if !strings.Contains(primary, ".") {
+			primary += ".test"
+		}
+
+		fmt.Printf("  Site:      %s\n", feedback.Val(siteName))
+		fmt.Printf("  Domains:   %s\n", strings.Join(domains, ", "))
+		fmt.Printf("  URL:       %s\n", feedback.Val("http://"+primary))
+
+		if proj.Proxy != nil {
+			fmt.Printf("  Serving:   host proxy\n")
+			fmt.Printf("  Command:   %s\n", feedback.Val(proj.Proxy.Command))
+			fmt.Printf("  Port:      %d (from .lerd.yaml)\n", proj.Proxy.Port)
+			unit := config.HostProxyWorkerUnit(siteName)
+			fmt.Printf("  Systemd:   %s\n", unit+".service")
+			fmt.Printf("  Logs:      journalctl --user -u %s -f\n", unit)
+		} else if proj.Framework != "" {
+			fmt.Printf("  Serving:   PHP-FPM (nginx → FPM)\n")
+			fmt.Printf("  Framework: %s\n", proj.Framework)
+			if proj.PHPVersion != "" {
+				fmt.Printf("  PHP:       %s\n", proj.PHPVersion)
+			}
+		} else {
+			fmt.Printf("  Serving:   PHP-FPM (no framework detected)\n")
+		}
+		fmt.Println()
+		return nil
+	}
+
+	// --- fresh link: no .lerd.yaml ---
+	fmt.Printf("  Site:      %s\n", feedback.Val(baseName))
+
+	nd := nodedetect.Detect(cwd)
+	if nd == nil {
+		fw, ok := resolveFramework(cwd)
+		fwLabel := fw
+		if !ok || fw == "" {
+			fwLabel = "unknown"
+		}
+		fmt.Printf("  Framework: %s (PHP)\n", fwLabel)
+		publicDir := config.DetectPublicDir(cwd)
+		fmt.Printf("  Public:    %s\n", publicDir)
+		fmt.Println()
+		return nil
+	}
+
+	command := nd.Framework.DevCommandHint
+	manifest := readPackageManifest(cwd)
+	if manifest != nil {
+		if scripts := manifest.devScripts(cwd); len(scripts) > 0 {
+			command = scripts[0]
+		}
+	}
+	detection := nd.Framework.Label
+	switch nd.Source {
+	case "config":
+		detection += " (from config file)"
+	case "package_dep":
+		detection += " (from package.json)"
+	case "vite_plugin":
+		detection += " (from vite plugin)"
+	case "vite_config":
+		detection += " (from vite config)"
+	case "script":
+		detection += " (from package.json script)"
+	}
+
+	allocatedPort := allocateHostPort(LerdDevPortMin, baseName)
+
+	unit := config.HostProxyWorkerUnit(baseName)
+	nginxConf := filepath.Join(config.NginxConfD(), baseName+".test.conf")
+
+	fmt.Printf("  Framework: %s\n", detection)
+	fmt.Printf("  Command:   %s\n", feedback.Val(command))
+	if manifest != nil && manifest.runsVite(command) {
+		fmt.Printf("  Port env:  PORT (Vite ignores this, --port flag injected)\n")
+	} else {
+		fmt.Printf("  Port env:  PORT\n")
+	}
+	fmt.Printf("  Dev port:  %d (from lerd range %d-%d)\n", allocatedPort, LerdDevPortMin, LerdDevPortMax)
+	fmt.Printf("  Nginx:     %s\n", nginxConf)
+	fmt.Printf("  Systemd:   %s\n", unit+".service")
+	fmt.Printf("  Logs:      journalctl --user -u %s -f\n", unit)
+	fmt.Println()
+	return nil
 }
 
 // runLinkOrInit routes a user-typed `lerd link` into the init wizard when the
@@ -84,6 +217,9 @@ func runLinkOrInit(args []string) error {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
+	}
+	if linkDryRun {
+		return runLinkDryRun(cwd, args)
 	}
 	// IsEmpty (not file existence) so a present-but-empty .lerd.yaml still routes
 	// to the wizard, matching what runLink's old empty-project branch did.
@@ -118,7 +254,27 @@ func linkShouldImportSail(interactive, skipImport, hasSail bool) bool {
 	return interactive && !skipImport && hasSail
 }
 
+// shouldOfferHostProxy reports whether a project may be offered the Node.js
+// host-proxy path. A project that already declares PHP, either in .lerd.yaml
+// (proj) or in the site registry (site), is served via PHP-FPM with Vite as an
+// asset worker and must never be routed to a standalone host dev server.
+func shouldOfferHostProxy(proj *config.ProjectConfig, site *config.Site) bool {
+	if proj != nil && (proj.PHPVersion != "" || proj.Framework != "") {
+		return false
+	}
+	if site != nil && (site.PHPVersion != "" || site.Framework != "") {
+		return false
+	}
+	return true
+}
+
 func runLink(args []string) error {
+	// Take a snapshot of CLI-provided host aliases and reset the package var so
+	// internal callers (init wizard, park, etc.) that don't set the flag don't
+	// inherit stale values from a previous user-invoked link.
+	cliAliases := linkHostAliases
+	linkHostAliases = nil
+
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
@@ -193,19 +349,72 @@ func runLink(args []string) error {
 
 	// Build the domains list.
 	// 1. Start from .lerd.yaml domains if present, else auto-generate from name.
-	// 2. If an explicit arg is given, ensure it is the primary (first) domain.
+	// 2. Append host_aliases from .lerd.yaml (full domains or labels with TLD).
+	// 3. If an explicit arg is given, ensure it is the primary (first) domain.
 	var domains []string
+	tldSuffix := "." + cfg.DNS.TLD
 	if proj != nil && len(proj.Domains) > 0 {
 		for _, d := range proj.Domains {
-			domains = append(domains, strings.ToLower(d)+"."+cfg.DNS.TLD)
+			d = strings.ToLower(d)
+			// If it's a bare label (no dots), append TLD. Otherwise keep as-is.
+			if !strings.Contains(d, ".") {
+				d = d + tldSuffix
+			}
+			domains = append(domains, d)
 		}
 	} else {
-		domains = []string{name + "." + cfg.DNS.TLD}
+		domains = []string{name + tldSuffix}
+	}
+
+	// Append host_aliases: bare labels get the TLD appended, full domains kept as-is.
+	if proj != nil && len(proj.HostAliases) > 0 {
+		for _, alias := range proj.HostAliases {
+			alias = strings.TrimSpace(alias)
+			if alias == "" {
+				continue
+			}
+			fullDomain := config.ResolveHostAlias(alias, cfg.DNS.TLD)
+			// Skip if already in domains list (deduplicate).
+			already := false
+			for _, d := range domains {
+				if strings.EqualFold(d, fullDomain) {
+					already = true
+					break
+				}
+			}
+			if already {
+				feedback.Warn("host_alias %q resolves to %q which is already in domains — remove it from host_aliases", alias, fullDomain)
+				continue
+			}
+			domains = append(domains, fullDomain)
+		}
+	}
+
+	// Append CLI --host-alias flags (same resolution rules as .lerd.yaml).
+	for _, alias := range cliAliases {
+		alias = strings.TrimSpace(alias)
+		if alias == "" {
+			continue
+		}
+		fullDomain := config.ResolveHostAlias(alias, cfg.DNS.TLD)
+		already := false
+		for _, d := range domains {
+			if strings.EqualFold(d, fullDomain) {
+				already = true
+				break
+			}
+		}
+		if !already {
+			domains = append(domains, fullDomain)
+		}
 	}
 
 	// If the user passed an explicit domain, make it the primary.
 	if len(args) > 0 {
-		explicit := strings.ToLower(args[0]) + "." + cfg.DNS.TLD
+		explicit := strings.ToLower(args[0])
+		if !strings.Contains(explicit, ".") {
+			explicit = explicit + tldSuffix
+		}
 		// Remove it from the list if already present, then prepend.
 		var filtered []string
 		for _, d := range domains {
@@ -255,6 +464,16 @@ func runLink(args []string) error {
 	// Host-proxy path: the project runs a dev server on the host and nginx
 	// reverse-proxies to it. No container, no PHP/framework detection.
 	if proj != nil && proj.Proxy != nil && proj.Proxy.Port > 0 {
+		// When re-linking an existing host-proxy project that predates Node
+		// framework detection, fill in the framework info so the site
+		// registry and all surfaces show the detected label.
+		if proj.NodeFramework == "" {
+			if nd := nodedetect.Detect(cwd); nd != nil && nd.Framework != nil {
+				proj.NodeFramework = nd.Framework.Name
+				proj.NodeFrameworkLabel = nd.Framework.Label
+				_ = config.SaveProjectConfig(cwd, proj)
+			}
+		}
 		// Gate supervising a dev command on the host behind explicit consent: a
 		// re-link with the same approved command, --yes, or the wizard's own
 		// choice passes silently; a fresh repo-authored command prompts.
@@ -262,18 +481,37 @@ func runLink(args []string) error {
 		if existing, err := config.FindSite(name); err == nil && existing.HostCommand == proj.Proxy.Command {
 			approved = true
 		}
+		if linkVerbose {
+			feedback.Start("port").Info(fmt.Sprintf("reusing saved port %d from .lerd.yaml", proj.Proxy.Port))
+			feedback.Start("command").Info(proj.Proxy.Command)
+		}
 		if err := approveHostProxyCommand(name, proj.Proxy.Command, approved); err != nil {
 			return err
 		}
 		secured := siteops.ResolveSecured(siteops.CleanupRelink(cwd, name), proj, cfg)
+		// Detect the active JS runtime version so the sites table and
+		// surfaces can show e.g. "Bun 1.2" or "Node 22" for host-proxy sites.
+		nodeVersion := proj.NodeVersion
+		if nodeVersion == "" {
+			if nodePkg.UsesBun(cwd) {
+				if v := nodePkg.BunVersion(); v != "" {
+					nodeVersion = v
+				}
+			} else if v, err := nodePkg.DetectVersion(cwd); err == nil && v != "" {
+				nodeVersion = v
+			}
+		}
 		site := config.Site{
-			Name:        name,
-			Domains:     domains,
-			Path:        cwd,
-			Secured:     secured,
-			HostPort:    proj.Proxy.Port,
-			HostSSL:     proj.Proxy.SSL,
-			HostCommand: proj.Proxy.Command,
+			Name:               name,
+			Domains:            domains,
+			Path:               cwd,
+			Secured:            secured,
+			HostPort:           proj.Proxy.Port,
+			HostSSL:            proj.Proxy.SSL,
+			HostCommand:        proj.Proxy.Command,
+			NodeVersion:        nodeVersion,
+			NodeFramework:      proj.NodeFramework,
+			NodeFrameworkLabel: proj.NodeFrameworkLabel,
 		}
 		if err := config.AddSite(site); err != nil {
 			return fmt.Errorf("registering site: %w", err)
@@ -288,6 +526,102 @@ func runLink(args []string) error {
 		startHostProxyWorker(site, proj.Proxy)
 		printLinkSummary(site, start)
 		return linkApplyServices(cwd, proj)
+	}
+
+	// Node.js framework detection: when no proxy or container is configured,
+	// check if this is a Node.js project with a known framework. If so, offer
+	// to auto-configure the host-proxy path. A project that already declares
+	// PHP, in .lerd.yaml or the site registry, skips straight to PHP/framework
+	// detection below: Laravel pairs Vite with React/Vue/Svelte as an asset
+	// worker, not a standalone dev server.
+	existingSite, _ := config.FindSite(name)
+	if !shouldOfferHostProxy(proj, existingSite) {
+		// fall through to PHP framework detection
+	} else if nd := nodedetect.Detect(cwd); nd != nil {
+		command := nd.Framework.DevCommandHint
+		if manifest := readPackageManifest(cwd); manifest != nil {
+			if scripts := manifest.devScripts(cwd); len(scripts) > 0 {
+				command = scripts[0]
+			}
+		}
+		// Allocate a port from lerd's dedicated dev range (5200-5399) rather
+		// than using the framework's default port. The PORT env var is injected
+		// so the dev server binds where nginx expects it.
+		siteName := baseName
+		if siteName == "" {
+			siteName = filepath.Base(cwd)
+		}
+		allocatedPort := allocateHostPort(LerdDevPortMin, siteName)
+		if linkVerbose {
+			feedback.Start("port").Info(fmt.Sprintf("allocated %d from lerd range %d-%d", allocatedPort, LerdDevPortMin, LerdDevPortMax))
+			feedback.Start("detect").Info(fmt.Sprintf("source: %s (%s)", nd.Source, nd.Confidence))
+			if m := readPackageManifest(cwd); m != nil && m.runsVite(command) {
+				feedback.Start("vite").Info("PORT env will be ignored, --port flag injected")
+			}
+		}
+		approved := linkAssumeYes
+		if !approved && term.IsTerminal(int(os.Stdin.Fd())) {
+			nginxRoute := fmt.Sprintf("nginx → http://127.0.0.1:%d (systemd unit lerd-app-%s)", allocatedPort, siteName)
+			_ = huh.NewForm(huh.NewGroup(
+				huh.NewConfirm().
+					Title(fmt.Sprintf("Detected %s project (lerd port %d)", nd.Framework.Label, allocatedPort)).
+					Description(fmt.Sprintf(
+						"lerd will run your dev server on the host and proxy nginx to it.\n\n"+
+							"Command:  %s\n"+
+							"Routing:  %s",
+						command, nginxRoute,
+					)).
+					Affirmative("Yes, configure proxy").
+					Negative("No, continue as PHP").
+					Value(&approved),
+			)).WithTheme(huh.ThemeCatppuccin()).Run()
+		}
+		if approved {
+			if proj == nil {
+				proj = &config.ProjectConfig{}
+			}
+			proj.Proxy = &config.ProxyConfig{
+				Command:    command,
+				Port:       allocatedPort,
+				PortEnvKey: "PORT",
+			}
+			// Persist the detected Node.js framework so the site registry
+			// and all surfaces (CLI summary, TUI, web UI, MCP) can display
+			// the framework label (e.g. "Qwik City", "Next.js 15").
+			proj.NodeFramework = nd.Framework.Name
+			proj.NodeFrameworkLabel = nd.Framework.Label
+			// If no domains are configured, offer to add them now so
+			// the host-proxy site gets the right nginx server_name on
+			// first link. Bare labels get the project TLD appended;
+			// full domains (containing a dot) are kept as-is.
+			if len(proj.Domains) == 0 && !linkAssumeYes && term.IsTerminal(int(os.Stdin.Fd())) {
+				suggested := baseName
+				if suggested == "" {
+					suggested = filepath.Base(cwd)
+				}
+				var domainInput string
+				_ = huh.NewForm(huh.NewGroup(
+					huh.NewInput().
+						Title("Site domains").
+						Description(fmt.Sprintf("Comma-separated domains (bare label or full domain). Primary: %s.test", suggested)).
+						Value(&domainInput),
+				)).WithTheme(huh.ThemeCatppuccin()).Run()
+				if domainInput != "" {
+					var domains []string
+					for _, part := range strings.Split(domainInput, ",") {
+						part = strings.TrimSpace(part)
+						if part != "" {
+							domains = append(domains, part)
+						}
+					}
+					proj.Domains = domains
+				}
+			}
+			if err := config.SaveProjectConfig(cwd, proj); err != nil {
+				return fmt.Errorf("saving proxy config: %w", err)
+			}
+			return runLink(args)
+		}
 	}
 
 	framework, ok := resolveFramework(cwd)
@@ -413,7 +747,11 @@ func runLink(args []string) error {
 	}
 
 	if site.IsFrankenPHP() {
-		result := "php " + feedback.Val(phpVersion) + " · node " + feedback.Val(nodeVersion) + " · nginx vhost written"
+		jsLabel := "node"
+		if nodePkg.UsesBun(cwd) {
+			jsLabel = "bun"
+		}
+		result := "php " + feedback.Val(phpVersion) + " · " + jsLabel + " " + feedback.Val(nodeVersion) + " · nginx vhost written"
 		if err := provisionAndSecure("provisioning FrankenPHP runtime", result, site,
 			func(s config.Site) error { return siteops.FinishFrankenPHPLink(s) }); err != nil {
 			return err
@@ -422,7 +760,11 @@ func runLink(args []string) error {
 		return linkApplyServices(cwd, proj)
 	}
 
-	result := "php " + feedback.Val(phpVersion) + " · node " + feedback.Val(nodeVersion) + " · nginx vhost written"
+	jsLabel := "node"
+	if nodePkg.UsesBun(cwd) {
+		jsLabel = "bun"
+	}
+	result := "php " + feedback.Val(phpVersion) + " · " + jsLabel + " " + feedback.Val(nodeVersion) + " · nginx vhost written"
 	if err := provisionAndSecure("provisioning PHP-FPM runtime", result, site,
 		func(s config.Site) error { return siteops.FinishLink(s, phpVersion) }); err != nil {
 		return err
@@ -536,17 +878,33 @@ func printLinkSummary(site config.Site, start time.Time) {
 	sum := feedback.NewSummary().Row("Site", feedback.Val(scheme+"://"+site.PrimaryDomain()))
 	switch {
 	case site.HostPort > 0:
-		sum.Row("Serving", fmt.Sprintf("host proxy · port %d", site.HostPort))
+		serving := fmt.Sprintf("host proxy · port %d", site.HostPort)
+		if site.NodeFrameworkLabel != "" {
+			serving = site.NodeFrameworkLabel + " · " + serving
+		}
+		sum.Row("Serving", serving)
+		if site.HostCommand != "" {
+			sum.Row("Command", feedback.Val(site.HostCommand))
+		}
+		unit := config.HostProxyWorkerUnit(site.Name)
+		sum.Row("Service", unit+".service")
+		sum.Row("Logs", "journalctl --user -u "+unit+" -f")
 	case site.ContainerPort > 0:
 		sum.Row("Serving", fmt.Sprintf("custom container · port %d", site.ContainerPort))
 	case site.PHPVersion != "":
 		sum.Row("PHP", feedback.Val(site.PHPVersion)+" · "+linkRuntimeLabel(site))
 	}
 	if site.NodeVersion != "" {
-		sum.Row("Node", feedback.Val(site.NodeVersion))
+		label := "Node"
+		if nodePkg.UsesBun(site.Path) {
+			label = "Bun"
+		}
+		sum.Row(label, feedback.Val(site.NodeVersion))
 	}
 	if site.Framework != "" {
 		sum.Row("Framework", site.Framework)
+	} else if site.NodeFrameworkLabel != "" {
+		sum.Row("Framework", site.NodeFrameworkLabel)
 	}
 	if env := sailReadRawEnv(site.Path); env["DB_CONNECTION"] != "" {
 		db := env["DB_CONNECTION"]

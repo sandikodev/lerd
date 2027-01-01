@@ -7,6 +7,7 @@ import (
 
 	"github.com/geodro/lerd/internal/certs"
 	"github.com/geodro/lerd/internal/config"
+	"github.com/geodro/lerd/internal/dns"
 	"github.com/geodro/lerd/internal/nginx"
 	nodeDet "github.com/geodro/lerd/internal/node"
 	phpDet "github.com/geodro/lerd/internal/php"
@@ -49,11 +50,21 @@ func DetectSiteVersions(dir, framework, defaultPHP, defaultNode string) VersionR
 
 	result.PHP = phpDet.DetectVersionClamped(dir, result.PHPMin, result.PHPMax, defaultPHP)
 
-	nodeVersion, err := nodeDet.DetectVersion(dir)
-	if err != nil {
-		nodeVersion = defaultNode
+	// For Bun projects show the Bun version; for Node projects show the fnm-
+	// managed Node version. The display column is labelled by JSRuntime, not
+	// "Node", so the value must match the actual runtime the developer uses.
+	if nodeDet.UsesBun(dir) {
+		if v := nodeDet.BunVersion(); v != "" {
+			result.Node = v
+		}
 	}
-	result.Node = nodeVersion
+	if result.Node == "" {
+		nodeVersion, err := nodeDet.DetectVersion(dir)
+		if err != nil {
+			nodeVersion = defaultNode
+		}
+		result.Node = nodeVersion
+	}
 
 	// Suggest installing a better PHP version only when the detected system
 	// version was ABOVE the framework's max (i.e. clamping had to downgrade)
@@ -159,6 +170,12 @@ func FinishLink(site config.Site, phpVersion string) error {
 
 	_ = podman.RewriteFPMQuadlets()
 	_ = podman.WriteContainerHosts()
+
+	// Regenerate dnsmasq config to include any external domains (host_aliases)
+	// that don't match the managed TLD, so they resolve on the host.
+	if err := dns.WriteDnsmasqConfig(config.DnsmasqDir()); err != nil {
+		fmt.Printf("[WARN] updating dnsmasq config: %v\n", err)
+	}
 
 	if err := nginx.ReloadWithRetry(10 * time.Second); err != nil {
 		return fmt.Errorf("nginx reload: %w", err)

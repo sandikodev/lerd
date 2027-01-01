@@ -71,6 +71,13 @@ type Site struct {
 	// on the host for this site (project-origin custom host workers and commands).
 	// Keyed by the exact string so a changed command re-prompts.
 	ApprovedCommands []string `yaml:"approved_commands,omitempty"`
+	// NodeFramework is the detected Node.js framework name (e.g. "next",
+	// "nuxt", "qwik") for host-proxy sites. Empty when the site is PHP-based
+	// or the framework wasn't detected.
+	NodeFramework string `yaml:"node_framework,omitempty"`
+	// NodeFrameworkLabel is the display label for the Node.js framework
+	// (e.g. "Next.js 15", "Qwik City") used by the CLI, TUI, and web UI.
+	NodeFrameworkLabel string `yaml:"node_framework_label,omitempty"`
 	// Group is the group key shared by a main site and its secondaries. It is
 	// set to the main site's name. Empty when the site is not grouped.
 	Group string `yaml:"group,omitempty"`
@@ -202,6 +209,8 @@ type siteYAML struct {
 	HostSSL               bool                `yaml:"host_ssl,omitempty"`
 	HostCommand           string              `yaml:"host_command,omitempty"`
 	ApprovedCommands      []string            `yaml:"approved_commands,omitempty"`
+	NodeFramework         string              `yaml:"node_framework,omitempty"`
+	NodeFrameworkLabel    string              `yaml:"node_framework_label,omitempty"`
 	Group                 string              `yaml:"group,omitempty"`
 	GroupSubdomain        string              `yaml:"group_subdomain,omitempty"`
 	GroupSharedDB         bool                `yaml:"group_shared_db,omitempty"`
@@ -234,6 +243,8 @@ func (s Site) toYAML() siteYAML {
 		HostSSL:               s.HostSSL,
 		HostCommand:           s.HostCommand,
 		ApprovedCommands:      s.ApprovedCommands,
+		NodeFramework:         s.NodeFramework,
+		NodeFrameworkLabel:    s.NodeFrameworkLabel,
 		Group:                 s.Group,
 		GroupSubdomain:        s.GroupSubdomain,
 		GroupSharedDB:         s.GroupSharedDB,
@@ -271,6 +282,8 @@ func (sy siteYAML) toSite() Site {
 		HostSSL:               sy.HostSSL,
 		HostCommand:           sy.HostCommand,
 		ApprovedCommands:      sy.ApprovedCommands,
+		NodeFramework:         sy.NodeFramework,
+		NodeFrameworkLabel:    sy.NodeFrameworkLabel,
 		Group:                 sy.Group,
 		GroupSubdomain:        sy.GroupSubdomain,
 		GroupSharedDB:         sy.GroupSharedDB,

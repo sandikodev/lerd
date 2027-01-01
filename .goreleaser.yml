@@ -83,6 +83,7 @@ builds:
     binary: lerd-tray
     env:
       - CGO_ENABLED=1
+      - CGO_CFLAGS=-Wno-deprecated-declarations
     goos:
       - linux
     goarch:

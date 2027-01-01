@@ -16,3 +16,13 @@ docs/.vitepress/cache/
 docs/public/install.sh
 docs/public/demo/
 docs/public/icons/icon.svg
+.env
+.env.*
+!.env.example
+.dev.vars
+*.db
+*.sqlite*
+.agent-bridge/
+.sisyphus/
+.opencode/
+SESSION-HANDOFF/

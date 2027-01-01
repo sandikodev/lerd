@@ -170,6 +170,32 @@ To route a subdomain to a **different** site instead (for example a separate adm
 
 ---
 
+## Host aliases
+
+For multi-tenant SaaS applications that resolve tenants by hostname, `host_aliases` in `.lerd.yaml` lets you register external domains (production custom domains) that resolve locally:
+
+```yaml
+domains:
+  - myapp                  # → myapp.test (primary, local dev)
+
+host_aliases:
+  - shop.client.com        # → shop.client.com (production custom domain)
+```
+
+**When to use `domains:` vs `host_aliases:`**
+
+| Use case | Field | Example |
+|----------|-------|---------|
+| Primary local domain | `domains:` | `myapp` → `myapp.test` |
+| Additional local domains (same deployment) | `domains:` | `api` → `api.test` |
+| Production custom domains (external) | `host_aliases:` | `shop.client.com` → `shop.client.com` |
+
+**Rule of thumb:** If it ends with your project's TLD (`.test`), use `domains:`. If it's a real external domain, use `host_aliases:`.
+
+Bare labels in `host_aliases` (e.g. `tenant-a`) resolve to `tenant-a.test`, which is the same as adding `tenant-a` to `domains:`. This is redundant — use `domains:` instead.
+
+---
+
 ## Domain conflicts
 
 A domain may only be claimed by one site at a time. When `lerd link`, the watcher's auto-registration, or a `.lerd.yaml`-driven re-link tries to register a domain that another site already owns, the conflicting domain is **filtered out** (not the whole site) and a warning is printed:

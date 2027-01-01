@@ -366,3 +366,69 @@ func TestWorkerStartForSiteRefusesViteWithoutDeps(t *testing.T) {
 		t.Errorf("a unit file was written for a refused worker: %s", unit)
 	}
 }
+
+// Host-proxy sites may lack a framework when linked before Node framework
+// detection was added. resolveSiteAndFramework must build a synthetic
+// "host-proxy" framework with the app worker from .lerd.yaml so that
+// `lerd worker start app` and `lerd worker stop app` work.
+func TestResolveSiteAndFramework_hostProxySyntheticFramework(t *testing.T) {
+	pinHostGatewayBindIP(t, "192.168.1.1")
+
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	t.Setenv("XDG_DATA_HOME", tmp)
+
+	sitePath := t.TempDir()
+	if err := os.MkdirAll(sitePath, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write .lerd.yaml with proxy config.
+	proj := &config.ProjectConfig{
+		Proxy: &config.ProxyConfig{
+			Command: "npm run dev",
+			Port:    5173,
+		},
+	}
+	if err := config.SaveProjectConfig(sitePath, proj); err != nil {
+		t.Fatal(err)
+	}
+
+	// Register the site as a host-proxy site (HostPort > 0, no Framework).
+	if err := config.AddSite(config.Site{
+		Name:        "myapp",
+		Path:        sitePath,
+		Domains:     []string{"myapp.test"},
+		HostPort:    5173,
+		HostCommand: "npm run dev",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	site, fw, _, err := resolveSiteAndFramework(sitePath)
+	if err != nil {
+		t.Fatalf("resolveSiteAndFramework returned error: %v", err)
+	}
+	if site == nil || site.Name != "myapp" {
+		t.Fatalf("expected site myapp, got %+v", site)
+	}
+	if fw == nil {
+		t.Fatal("expected non-nil framework")
+	}
+	if fw.Name != "host-proxy" {
+		t.Errorf("framework.Name = %q, want %q", fw.Name, "host-proxy")
+	}
+	if fw.Label != "host proxy" {
+		t.Errorf("framework.Label = %q, want %q", fw.Label, "host proxy")
+	}
+	w, ok := fw.Workers["app"]
+	if !ok {
+		t.Fatal("expected workers map to contain 'app' key")
+	}
+	if w.Label != "Dev Server" {
+		t.Errorf("app worker Label = %q, want %q", w.Label, "Dev Server")
+	}
+	if !w.Host {
+		t.Error("app worker Host should be true")
+	}
+}

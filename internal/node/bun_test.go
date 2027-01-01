@@ -137,3 +137,150 @@ func TestBunPathResolvesHomeBun(t *testing.T) {
 		t.Errorf("BunPath() = %q, want %q", got, bunBin)
 	}
 }
+
+func TestScriptPrefix(t *testing.T) {
+	cases := []struct {
+		name string
+		file string
+		want string
+	}{
+		{"bun.lockb", "bun.lockb", "bun run "},
+		{"bun.lock", "bun.lock", "bun run "},
+		{"pnpm", "pnpm-lock.yaml", "pnpm run "},
+		{"yarn", "yarn.lock", "yarn run "},
+		{"npm", "package-lock.json", "npm run "},
+		{"empty defaults to npm", "", "npm run "},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.file != "" {
+				if err := os.WriteFile(filepath.Join(dir, tc.file), []byte("x"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := ScriptPrefix(dir); got != tc.want {
+				t.Errorf("ScriptPrefix() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestScriptPrefix_packageManagerField(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"packageManager":"pnpm@9.1.0"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ScriptPrefix(dir); got != "pnpm run " {
+		t.Errorf("ScriptPrefix(packageManager=pnpm) = %q, want %q", got, "pnpm run ")
+	}
+}
+
+func TestLockfiles(t *testing.T) {
+	cases := []struct {
+		name string
+		file string
+		want []string
+	}{
+		{"bun.lockb", "bun.lockb", []string{"bun.lockb"}},
+		{"bun.lock", "bun.lock", []string{"bun.lock"}},
+		{"pnpm", "pnpm-lock.yaml", []string{"pnpm-lock.yaml"}},
+		{"yarn", "yarn.lock", []string{"yarn.lock"}},
+		{"npm", "package-lock.json", []string{"package-lock.json"}},
+		{"npm-shrinkwrap", "npm-shrinkwrap.json", []string{"npm-shrinkwrap.json"}},
+		{"empty", "", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.file != "" {
+				if err := os.WriteFile(filepath.Join(dir, tc.file), []byte("x"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := Lockfiles(dir)
+			if len(got) != len(tc.want) {
+				t.Fatalf("Lockfiles() = %v, want %v", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Errorf("Lockfiles()[%d] = %q, want %q", i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestInstallInfo(t *testing.T) {
+	cases := []struct {
+		name     string
+		file     string
+		wantName string
+		wantArgs []string
+	}{
+		{"bun.lockb", "bun.lockb", "bun", []string{"install", "--frozen-lockfile"}},
+		{"bun.lock", "bun.lock", "bun", []string{"install", "--frozen-lockfile"}},
+		{"pnpm", "pnpm-lock.yaml", "pnpm", []string{"install", "--frozen-lockfile"}},
+		{"yarn", "yarn.lock", "yarn", []string{"install", "--immutable"}},
+		{"npm", "package-lock.json", "npm", []string{"ci", "--no-progress"}},
+		{"default", "", "npm", []string{"install", "--no-progress"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.file != "" {
+				if err := os.WriteFile(filepath.Join(dir, tc.file), []byte("x"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gotName, gotArgs := InstallInfo(dir)
+			if gotName != tc.wantName {
+				t.Errorf("InstallInfo() name = %q, want %q", gotName, tc.wantName)
+			}
+			if len(gotArgs) != len(tc.wantArgs) {
+				t.Fatalf("InstallInfo() args = %v, want %v", gotArgs, tc.wantArgs)
+			}
+			for i := range gotArgs {
+				if gotArgs[i] != tc.wantArgs[i] {
+					t.Errorf("InstallInfo() args[%d] = %q, want %q", i, gotArgs[i], tc.wantArgs[i])
+				}
+			}
+		})
+	}
+}
+
+func TestInstallMarker(t *testing.T) {
+	cases := []struct {
+		name       string
+		file       string
+		wantMarker string
+		wantRef    string
+	}{
+		{"bun.lockb", "bun.lockb", ".bun-tag", "bun.lockb"},
+		{"bun.lock", "bun.lock", ".bun-tag", "bun.lock"},
+		{"pnpm", "pnpm-lock.yaml", ".modules.yaml", "pnpm-lock.yaml"},
+		{"yarn", "yarn.lock", "install-state.gz", "yarn.lock"},
+		{"npm", "package-lock.json", ".package-lock.json", "package-lock.json"},
+		{"npm-shrinkwrap", "npm-shrinkwrap.json", ".package-lock.json", "npm-shrinkwrap.json"},
+		{"fallback", "", ".package-lock.json", "package.json"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.file != "" {
+				if err := os.WriteFile(filepath.Join(dir, tc.file), []byte("x"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gotMarker, gotRef := InstallMarker(dir)
+			gotMarker = filepath.Base(gotMarker)
+			gotRef = filepath.Base(gotRef)
+			if gotMarker != tc.wantMarker {
+				t.Errorf("InstallMarker() marker = %q, want %q", gotMarker, tc.wantMarker)
+			}
+			if gotRef != tc.wantRef {
+				t.Errorf("InstallMarker() ref = %q, want %q", gotRef, tc.wantRef)
+			}
+		})
+	}
+}

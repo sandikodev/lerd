@@ -18,6 +18,7 @@ import (
 	"github.com/geodro/lerd/internal/freeport"
 	gitpkg "github.com/geodro/lerd/internal/git"
 	"github.com/geodro/lerd/internal/nginx"
+	"github.com/geodro/lerd/internal/node"
 	"github.com/geodro/lerd/internal/podman"
 	"github.com/geodro/lerd/internal/siteops"
 )
@@ -265,9 +266,14 @@ type packageManifest struct {
 	Scripts map[string]string `json:"scripts"`
 }
 
-// defaultDevServerPort is where host-port allocation starts when the command
-// doesn't name a port; the allocator walks up from here to the first free port.
-const defaultDevServerPort = 3000
+// Lerd reserves a dedicated port range for host-proxy dev servers. This keeps
+// lerd-managed ports distinct from framework defaults (Vite 5173, Express 3000,
+// etc.) and avoids collisions when frameworks or other tools also listen on
+// their conventional ports. allocation always starts at LerdDevPortMin.
+const (
+	LerdDevPortMin = 5200
+	LerdDevPortMax = 5399
+)
 
 // readPackageManifest parses package.json once; nil if absent or invalid. The
 // methods below are nil-safe so callers don't have to branch.
@@ -284,37 +290,80 @@ func readPackageManifest(cwd string) *packageManifest {
 }
 
 // devScripts returns the present dev-server scripts in preference order, each
-// rendered as "npm run <name>".
-func (m *packageManifest) devScripts() []string {
+// rendered with the correct runner prefix (e.g. "bun run dev", "pnpm run dev",
+// "npm run dev").
+func (m *packageManifest) devScripts(dir string) []string {
 	if m == nil {
 		return nil
 	}
 	var out []string
+	prefix := node.ScriptPrefix(dir)
 	for _, c := range devScriptCandidates {
 		if _, ok := m.Scripts[c]; ok {
-			out = append(out, "npm run "+c)
+			out = append(out, prefix+c)
 		}
 	}
 	return out
 }
 
 // AvailableDevScripts returns the dev-server scripts present in the project's
-// package.json, in preference order, each rendered as "npm run <name>".
+// package.json, in preference order, each rendered with the correct runner
+// prefix (bun run / pnpm run / yarn run / npm run).
 func AvailableDevScripts(cwd string) []string {
-	return readPackageManifest(cwd).devScripts()
+	return readPackageManifest(cwd).devScripts(cwd)
 }
 
 // runsVite reports whether the wizard's chosen dev command launches Vite,
-// resolving "npm run <script>" against package.json so the allowedHosts note
-// only prints for Vite projects. A custom command naming vite counts too.
+// resolving "bun run <script>" / "pnpm run <script>" / "npm run <script>"
+// against package.json so the allowedHosts note and --port injection only
+// apply for Vite projects. A custom command naming vite counts too.
+//
+// The command may be wrapped in an env prefix (e.g. "env PORT=5200 bun run dev")
+// by buildHostProxyCommandPort; stripEnvPrefix peels that before matching.
 func (m *packageManifest) runsVite(command string) bool {
-	if strings.Contains(command, "vite") {
+	actual := stripEnvPrefix(command)
+	if strings.Contains(actual, "vite") {
 		return true
 	}
-	if name, ok := strings.CutPrefix(command, "npm run "); ok && m != nil {
-		return strings.Contains(m.Scripts[name], "vite")
+	for _, prefix := range []string{"npm run ", "bun run ", "pnpm run ", "yarn run "} {
+		if name, ok := strings.CutPrefix(actual, prefix); ok && m != nil {
+			return strings.Contains(m.Scripts[name], "vite")
+		}
 	}
 	return false
+}
+
+// stripEnvPrefix removes a leading "env KEY=VAL ..." shell prefix from command,
+// returning the actual program and its arguments. If the command doesn't start
+// with an env prefix it is returned unchanged. This lets callers like runsVite
+// inspect the actual program regardless of how lerd wraps environment injection.
+//
+//	stripEnvPrefix("env PORT=5200 HOST=169.254.1.2 bun run dev") → "bun run dev"
+//	stripEnvPrefix("bun run dev")                                 → "bun run dev"
+func stripEnvPrefix(command string) string {
+	rest := command
+	after, ok := strings.CutPrefix(rest, "env ")
+	if !ok {
+		return rest
+	}
+	rest = after
+	// Skip KEY=VALUE assignments (env var injection) until we hit the program.
+	for {
+		token, tail, found := strings.Cut(rest, " ")
+		if token == "" {
+			return rest
+		}
+		if idx := strings.IndexByte(token, '='); idx > 0 {
+			// Looks like KEY=VALUE — skip it and continue.
+			if !found {
+				return "" // only env assignments remain, no command
+			}
+			rest = strings.TrimPrefix(tail, " ")
+			continue
+		}
+		// Not an assignment — this is the start of the actual command.
+		return rest
+	}
 }
 
 var portFlagRe = regexp.MustCompile(`(?:--port[ =]|PORT=)(\d+)`)

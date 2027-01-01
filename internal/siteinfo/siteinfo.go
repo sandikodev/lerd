@@ -100,10 +100,20 @@ type EnrichedSite struct {
 	PublicDir     string
 	AppURL        string
 
+	// JSRuntime is the resolved JavaScript runtime for this site: "bun", "node",
+	// or "" (unknown/not a JS project). Drives the column label and version
+	// display so surfaces show "Bun 1.2" instead of always "Node 22".
+	JSRuntime string
+
 	// Framework
 	FrameworkName    string
 	FrameworkLabel   string
 	FrameworkVersion string
+	// NodeFramework is the detected Node.js framework key (e.g. "next",
+	// "nuxt") for host-proxy sites; NodeFrameworkLabel is its display form
+	// (e.g. "Next.js 15"). Both empty for PHP sites.
+	NodeFramework      string
+	NodeFrameworkLabel string
 	// FrameworkPHPMin/Max are the framework's supported PHP range, so the UI and
 	// TUI can disable out-of-range versions. Empty when the version was guessed
 	// (clamped), since the range then belongs to a different version.
@@ -291,6 +301,8 @@ func Enrich(s config.Site, flags EnrichFlag) EnrichedSite {
 		Runtime:               s.Runtime,
 		RuntimeWorker:         s.RuntimeWorker,
 		FrameworkName:         s.Framework,
+		NodeFramework:         s.NodeFramework,
+		NodeFrameworkLabel:    s.NodeFrameworkLabel,
 		Group:                 s.Group,
 		GroupSubdomain:        s.GroupSubdomain,
 		GroupSharedDB:         s.GroupSharedDB,
@@ -301,6 +313,16 @@ func Enrich(s config.Site, flags EnrichFlag) EnrichedSite {
 	}
 
 	e.UsesPHP = phpPkg.SiteUsesPHP(s)
+
+	// Detect the actual JS runtime (bun vs node) for the version column.
+	// Empty when the site has no JS tooling at all.
+	if s.NodeVersion != "" || s.HostPort > 0 {
+		if nodePkg.UsesBun(s.Path) {
+			e.JSRuntime = "bun"
+		} else if s.NodeVersion != "" {
+			e.JSRuntime = "node"
+		}
+	}
 
 	var fw *config.Framework
 	var hasFw bool
@@ -324,6 +346,14 @@ func Enrich(s config.Site, flags EnrichFlag) EnrichedSite {
 
 	if flags&EnrichFramework != 0 {
 		e.FrameworkLabel = frameworkLabel(s.Framework, s.Path, fw, hasFw)
+		// Node.js host-proxy sites have no PHP framework; surface the
+		// detected Node.js framework label instead (e.g. "Next.js 15").
+		if e.FrameworkLabel == "" && s.NodeFrameworkLabel != "" {
+			e.FrameworkLabel = s.NodeFrameworkLabel
+			if e.FrameworkName == "" {
+				e.FrameworkName = s.NodeFramework
+			}
+		}
 		e.AppName = LaravelAppName(s.Framework, s.Path)
 	}
 
@@ -427,13 +457,20 @@ func (e *EnrichedSite) enrichVersions(s config.Site, fw *config.Framework, hasFw
 		}
 	}
 
-	if nodeDetected, err := nodePkg.DetectVersion(s.Path); err == nil && nodeDetected != "" {
+	// For Bun projects detect the Bun version; for Node projects use fnm.
+	// The displayed version must match the runtime the developer actually uses.
+	if nodePkg.UsesBun(s.Path) {
+		if bv := nodePkg.BunVersion(); bv != "" && bv != s.NodeVersion {
+			e.NodeVersion = bv
+			e.NodeVersionChanged = true
+		}
+	} else if nodeDetected, err := nodePkg.DetectVersion(s.Path); err == nil && nodeDetected != "" {
 		if nodeDetected != s.NodeVersion {
 			e.NodeVersion = nodeDetected
 			e.NodeVersionChanged = true
 		}
 	}
-	if strings.Trim(e.NodeVersion, "0123456789") != "" {
+	if strings.Trim(e.NodeVersion, "0123456789.") != "" {
 		e.NodeVersion = ""
 	}
 }

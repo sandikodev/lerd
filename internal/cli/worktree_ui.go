@@ -11,6 +11,7 @@ import (
 
 	"github.com/geodro/lerd/internal/config"
 	gitpkg "github.com/geodro/lerd/internal/git"
+	"github.com/geodro/lerd/internal/node"
 )
 
 // warningCapturingWriter forwards every write to the underlying writer while
@@ -293,7 +294,7 @@ func applyWorktreeBuildRequest(site *config.Site, worktreePath, requested string
 	kind, value := resolveBuildChoice(requested, eligible, optedIn, scripts)
 
 	if requested == "" || requested == "auto" {
-		logAutoBuildResolution(log, kind, value)
+		logAutoBuildResolution(log, kind, value, worktreePath)
 	}
 
 	choice := worktreeBuildChoice{kind: kind, value: value}
@@ -308,14 +309,15 @@ func applyWorktreeBuildRequest(site *config.Site, worktreePath, requested string
 // logAutoBuildResolution announces what "Automatic" picked and why, so the UI
 // modal log makes the decision visible instead of burying it under the
 // existing per-kind action line.
-func logAutoBuildResolution(log io.Writer, kind, value string) {
+func logAutoBuildResolution(log io.Writer, kind, value, worktreePath string) {
+	prefix := node.ScriptPrefix(worktreePath)
 	switch kind {
 	case "worker":
-		logf(log, "Automatic: starting asset worker %q (opted-in via parent .lerd.yaml, replaces_build:true). No `npm run build` will run, the worker serves assets itself.", value)
+		logf(log, "Automatic: starting asset worker %q (opted-in via parent .lerd.yaml, replaces_build:true). No build script will run, the worker serves assets itself.", value)
 	case "script":
-		logf(log, "Automatic: running `npm run %s` (no asset worker opted in to replace the build).", value)
+		logf(log, "Automatic: running `%s%s` (no asset worker opted in to replace the build).", prefix, value)
 	case "skip":
-		logf(log, "Automatic: nothing to do, no eligible asset worker and no production build script (build/prod/build:prod/build-prod/production) found. First request may throw ViteManifestNotFoundException until you run `npm run dev` or `npm run build`.")
+		logf(log, "Automatic: nothing to do, no eligible asset worker and no production build script (build/prod/build:prod/build-prod/production) found. First request may throw ViteManifestNotFoundException until you run a dev server or build.")
 	}
 }
 

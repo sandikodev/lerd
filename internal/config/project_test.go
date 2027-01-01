@@ -669,3 +669,97 @@ services:
 		t.Errorf("ServiceNames = %v", names)
 	}
 }
+
+func TestResolveHostAlias(t *testing.T) {
+	tests := []struct {
+		input string
+		tld   string
+		want  string
+	}{
+		// Bare label → TLD appended.
+		{"tenant-a", "test", "tenant-a.test"},
+		{"myapp", "test", "myapp.test"},
+		{"MyApp", "test", "myapp.test"}, // lowercase
+
+		// Full domain (contains dot) → kept as-is.
+		{"custom.domain.com", "test", "custom.domain.com"},
+		{"client-a.app.org", "test", "client-a.app.org"},
+
+		// Already ends with TLD → kept as-is.
+		{"myapp.test", "test", "myapp.test"},
+		{"tenant-a.test", "test", "tenant-a.test"},
+
+		// Different TLD.
+		{"tenant-a", "local", "tenant-a.local"},
+		{"custom.domain.com", "local", "custom.domain.com"},
+
+		// Whitespace and case.
+		{"  tenant-a  ", "test", "tenant-a.test"},
+		{"CUSTOM.DOMAIN.COM", "test", "custom.domain.com"},
+		{"  MyApp.Test  ", "test", "myapp.test"},
+
+		// Empty input.
+		{"", "test", ".test"},
+	}
+
+	for _, tt := range tests {
+		got := ResolveHostAlias(tt.input, tt.tld)
+		if got != tt.want {
+			t.Errorf("ResolveHostAlias(%q, %q) = %q, want %q", tt.input, tt.tld, got, tt.want)
+		}
+	}
+}
+
+func TestHostAliasesYAMLRoundTrip(t *testing.T) {
+	input := `domains:
+    - myapp
+host_aliases:
+    - tenant-a
+    - tenant-b
+    - custom.domain.com
+    - client-a.app.org
+`
+	var cfg ProjectConfig
+	if err := yaml.Unmarshal([]byte(input), &cfg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(cfg.HostAliases) != 4 {
+		t.Fatalf("HostAliases = %v, want 4 entries", cfg.HostAliases)
+	}
+	if cfg.HostAliases[0] != "tenant-a" {
+		t.Errorf("HostAliases[0] = %q", cfg.HostAliases[0])
+	}
+	if cfg.HostAliases[2] != "custom.domain.com" {
+		t.Errorf("HostAliases[2] = %q", cfg.HostAliases[2])
+	}
+
+	// Round-trip: marshal and unmarshal.
+	var buf strings.Builder
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(&cfg); err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	_ = enc.Close()
+
+	var cfg2 ProjectConfig
+	if err := yaml.Unmarshal([]byte(buf.String()), &cfg2); err != nil {
+		t.Fatalf("re-unmarshal: %v", err)
+	}
+	if len(cfg2.HostAliases) != 4 {
+		t.Fatalf("round-trip HostAliases = %v", cfg2.HostAliases)
+	}
+}
+
+func TestNormalizeProjectConfigSortsHostAliases(t *testing.T) {
+	cfg := &ProjectConfig{
+		HostAliases: []string{"zebra", "alpha", "mangle"},
+	}
+	normalizeProjectConfig(cfg)
+	if len(cfg.HostAliases) != 3 {
+		t.Fatalf("len = %d", len(cfg.HostAliases))
+	}
+	if cfg.HostAliases[0] != "alpha" || cfg.HostAliases[1] != "mangle" || cfg.HostAliases[2] != "zebra" {
+		t.Errorf("HostAliases = %v, want sorted", cfg.HostAliases)
+	}
+}

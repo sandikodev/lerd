@@ -123,6 +123,21 @@ func writeHostWorkerUnitFile(unitName, label, siteName, sitePath, command, resta
 	envPath := config.BinDir() + ":" + filepath.Join(home, ".local", "bin") + ":/usr/local/bin:/usr/bin:/bin"
 
 	shellCommand := command
+	// Vite ignores the PORT env var; plan to append --port so it binds the
+	// expected port instead of falling back to its default (5173) and bumping
+	// if busy. Detection runs against the raw command (which has an env prefix
+	// from buildHostProxyCommandPort); the flag is appended after Bunify/fnm
+	// wrapping so it lands at the very end of the final command.
+	injectVitePort := false
+	var vitePort string
+	if !strings.Contains(command, "--port") {
+		if pm := portFlagRe.FindStringSubmatch(command); pm != nil {
+			if manifest := readPackageManifest(sitePath); manifest != nil && manifest.runsVite(command) {
+				injectVitePort = true
+				vitePort = pm[1]
+			}
+		}
+	}
 	if bun := bunRunnerFor(sitePath, false); bun != "" {
 		// bun is self-contained: rewrite npm/npx/node to bun/bunx and run it
 		// directly, no fnm wrap. Put ~/.bun/bin on PATH so a bare `bun` resolves.
@@ -143,6 +158,12 @@ func writeHostWorkerUnitFile(unitName, label, siteName, sitePath, command, resta
 			}
 		}
 		shellCommand = fmt.Sprintf("%s exec --using=%s -- %s", fnm, nodeVersion, command)
+	}
+	// Append --port AFTER Bunify/fnm wrapping so the flag isn't overwritten
+	// by either transformation (Bunify rewrites the verb, fnm wraps the whole
+	// command).  The shell expands $PORT to the env value set earlier.
+	if injectVitePort {
+		shellCommand += fmt.Sprintf(" --port=%s", vitePort)
 	}
 	escaped := strings.ReplaceAll(shellCommand, "'", `'"'"'`)
 	// Order after and pull up the site's FPM container: host tools like Vite

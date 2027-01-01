@@ -249,8 +249,9 @@ func TestToolList_underSizeCeiling(t *testing.T) {
 	// `args` property, then 19100 → 19500 for the runtime `ports_list`, `ports_add`,
 	// `ports_remove` actions and their `host`/`container` properties, then
 	// 19500 → 20600 for the `workspace` group (justified content additions, kept
-	// terse).
-	const ceiling = 20600
+	// terse), then 20600 → 20800 for host_alias_add/host_alias_remove actions
+	// and updated domain descriptions supporting multi-tenant custom domains.
+	const ceiling = 20800
 	got, err := json.Marshal(toolList())
 	if err != nil {
 		t.Fatalf("marshal tool list: %v", err)

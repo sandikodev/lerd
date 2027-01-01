@@ -367,8 +367,11 @@ func execSites() (any, *rpcError) {
 		Path            string         `json:"path"`
 		PHPVersion      string         `json:"php_version"`
 		NodeVersion     string         `json:"node_version"`
+		JSRuntime       string         `json:"js_runtime,omitempty"`
 		TLS             bool           `json:"tls"`
 		Framework       string         `json:"framework,omitempty"`
+		FrameworkLabel  string         `json:"framework_label,omitempty"`
+		HostPort        int            `json:"host_port,omitempty"`
 		CustomContainer bool           `json:"custom_container,omitempty"`
 		ContainerPort   int            `json:"container_port,omitempty"`
 		ContainerSSL    bool           `json:"container_ssl,omitempty"`
@@ -420,8 +423,11 @@ func execSites() (any, *rpcError) {
 			Path:            e.Path,
 			PHPVersion:      e.PHPVersion,
 			NodeVersion:     e.NodeVersion,
+			JSRuntime:       e.JSRuntime,
 			TLS:             e.Secured,
 			Framework:       e.FrameworkName,
+			FrameworkLabel:  e.FrameworkLabel,
+			HostPort:        e.HostPort,
 			CustomContainer: e.ContainerPort > 0,
 			ContainerPort:   e.ContainerPort,
 			ContainerSSL:    e.ContainerSSL,
@@ -2433,6 +2439,27 @@ func execSiteLink(args map[string]any) (any, *rpcError) {
 		domains = []string{domain}
 	}
 
+	// Merge host_aliases from .lerd.yaml: bare labels get TLD, full domains kept as-is.
+	if proj != nil && len(proj.HostAliases) > 0 {
+		for _, alias := range proj.HostAliases {
+			alias = strings.TrimSpace(alias)
+			if alias == "" {
+				continue
+			}
+			fullDomain := config.ResolveHostAlias(alias, cfg.DNS.TLD)
+			already := false
+			for _, d := range domains {
+				if strings.EqualFold(d, fullDomain) {
+					already = true
+					break
+				}
+			}
+			if !already {
+				domains = append(domains, fullDomain)
+			}
+		}
+	}
+
 	// Validate domains are not used by other sites.
 	for _, d := range domains {
 		if existing, err := config.IsDomainUsed(d); err == nil && existing != nil && existing.Path != projectPath {
@@ -2565,7 +2592,7 @@ func execSiteDomainAdd(args map[string]any) (any, *rpcError) {
 		return toolErr("loading config: " + err.Error()), nil
 	}
 
-	fullDomain := strings.ToLower(domainName) + "." + cfg.DNS.TLD
+	fullDomain := config.ResolveHostAlias(domainName, cfg.DNS.TLD)
 
 	if site.HasDomain(fullDomain) {
 		return toolErr(fmt.Sprintf("site %q already has domain %q", site.Name, fullDomain)), nil
@@ -2621,7 +2648,7 @@ func execSiteDomainRemove(args map[string]any) (any, *rpcError) {
 		return toolErr("loading config: " + err.Error()), nil
 	}
 
-	fullDomain := strings.ToLower(domainName) + "." + cfg.DNS.TLD
+	fullDomain := config.ResolveHostAlias(domainName, cfg.DNS.TLD)
 
 	if !site.HasDomain(fullDomain) {
 		return toolErr(fmt.Sprintf("site %q does not have domain %q", site.Name, fullDomain)), nil
@@ -2661,6 +2688,183 @@ func execSiteDomainRemove(args map[string]any) (any, *rpcError) {
 	}
 
 	return toolOK(fmt.Sprintf("Removed domain %s from site %s", fullDomain, site.Name)), nil
+}
+
+// execSiteHostAliasAdd adds a host alias to the project's .lerd.yaml and
+// merges it into the site's live domain list so nginx, DNS, and container
+// hosts pick it up immediately.
+func execSiteHostAliasAdd(args map[string]any) (any, *rpcError) {
+	projectPath := resolvedPath(args)
+	if projectPath == "" {
+		return toolErr("path is required — pass a path argument or open Claude in the project directory"), nil
+	}
+	alias := strArg(args, "host_alias")
+	if alias == "" {
+		return toolErr("host_alias is required"), nil
+	}
+
+	site, err := config.FindSiteByPath(projectPath)
+	if err != nil {
+		return toolErr(fmt.Sprintf("no site registered for %s", projectPath)), nil
+	}
+
+	cfg, err := config.LoadGlobal()
+	if err != nil {
+		return toolErr("loading config: " + err.Error()), nil
+	}
+
+	proj, err := config.LoadProjectConfig(projectPath)
+	if err != nil || proj == nil {
+		return toolErr("no .lerd.yaml found — run lerd link first"), nil
+	}
+
+	fullDomain := config.ResolveHostAlias(alias, cfg.DNS.TLD)
+	lower := strings.ToLower(strings.TrimSpace(alias))
+
+	// Check for duplicates in existing host_aliases.
+	for _, existing := range proj.HostAliases {
+		resolved := config.ResolveHostAlias(existing, cfg.DNS.TLD)
+		if resolved == fullDomain {
+			return toolErr(fmt.Sprintf("host alias %q already exists in .lerd.yaml", fullDomain)), nil
+		}
+	}
+
+	// Append to .lerd.yaml.
+	proj.HostAliases = append(proj.HostAliases, lower)
+	if err := config.SaveProjectConfig(projectPath, proj); err != nil {
+		return toolErr("saving .lerd.yaml: " + err.Error()), nil
+	}
+
+	// Merge into the site's live domain list.
+	if site.HasDomain(fullDomain) {
+		return toolOK(fmt.Sprintf("Host alias %s added to .lerd.yaml (already in site domains)", fullDomain)), nil
+	}
+	if existing, err := config.IsDomainUsed(fullDomain); err == nil && existing != nil {
+		return toolErr(fmt.Sprintf("domain %q is already used by site %q", fullDomain, existing.Name)), nil
+	}
+
+	oldPrimary := site.PrimaryDomain()
+	site.Domains = append(site.Domains, fullDomain)
+
+	if err := config.AddSite(*site); err != nil {
+		return toolErr("updating site: " + err.Error()), nil
+	}
+
+	_ = config.SyncProjectDomains(site.Path, site.Domains, cfg.DNS.TLD)
+
+	if err := siteops.RegenerateSiteVhost(site, oldPrimary); err != nil {
+		return toolErr("regenerating vhost: " + err.Error()), nil
+	}
+
+	if site.Secured {
+		_ = certs.ReissueCertForWorktree(*site)
+	}
+
+	_ = podman.WriteContainerHosts()
+
+	if err := dns.WriteDnsmasqConfig(config.DnsmasqDir()); err != nil {
+		fmt.Printf("[WARN] updating dnsmasq config: %v\n", err)
+	}
+	_ = nginx.Reload()
+
+	if site.PrimaryDomain() != oldPrimary {
+		_ = envfile.SyncPrimaryDomain(site.Path, site.PrimaryDomain(), site.Secured)
+	}
+
+	return toolOK(fmt.Sprintf("Added host alias %s to site %s (.lerd.yaml + live domains)", fullDomain, site.Name)), nil
+}
+
+// execSiteHostAliasRemove removes a host alias from the project's .lerd.yaml
+// and from the site's live domain list.
+func execSiteHostAliasRemove(args map[string]any) (any, *rpcError) {
+	projectPath := resolvedPath(args)
+	if projectPath == "" {
+		return toolErr("path is required — pass a path argument or open Claude in the project directory"), nil
+	}
+	alias := strArg(args, "host_alias")
+	if alias == "" {
+		return toolErr("host_alias is required"), nil
+	}
+
+	site, err := config.FindSiteByPath(projectPath)
+	if err != nil {
+		return toolErr(fmt.Sprintf("no site registered for %s", projectPath)), nil
+	}
+
+	cfg, err := config.LoadGlobal()
+	if err != nil {
+		return toolErr("loading config: " + err.Error()), nil
+	}
+
+	proj, err := config.LoadProjectConfig(projectPath)
+	if err != nil || proj == nil {
+		return toolErr("no .lerd.yaml found — run lerd link first"), nil
+	}
+
+	fullDomain := config.ResolveHostAlias(alias, cfg.DNS.TLD)
+
+	// Remove from .lerd.yaml host_aliases.
+	var keptAliases []string
+	found := false
+	for _, existing := range proj.HostAliases {
+		resolved := config.ResolveHostAlias(existing, cfg.DNS.TLD)
+		if resolved == fullDomain {
+			found = true
+			continue
+		}
+		keptAliases = append(keptAliases, existing)
+	}
+	if !found {
+		return toolErr(fmt.Sprintf("host alias %q not found in .lerd.yaml", fullDomain)), nil
+	}
+	proj.HostAliases = keptAliases
+	if err := config.SaveProjectConfig(projectPath, proj); err != nil {
+		return toolErr("saving .lerd.yaml: " + err.Error()), nil
+	}
+
+	// Remove from the site's live domain list.
+	if !site.HasDomain(fullDomain) {
+		return toolOK(fmt.Sprintf("Host alias %s removed from .lerd.yaml (was not in live domains)", fullDomain)), nil
+	}
+	if len(site.Domains) <= 1 {
+		return toolErr(fmt.Sprintf("cannot remove the last domain from site %q", site.Name)), nil
+	}
+
+	oldPrimary := site.PrimaryDomain()
+	var newDomains []string
+	for _, d := range site.Domains {
+		if d != fullDomain {
+			newDomains = append(newDomains, d)
+		}
+	}
+	site.Domains = newDomains
+
+	if err := config.AddSite(*site); err != nil {
+		return toolErr("updating site: " + err.Error()), nil
+	}
+
+	_ = config.ReplaceProjectDomain(site.Path, site.Domains, fullDomain, cfg.DNS.TLD)
+
+	if err := siteops.RegenerateSiteVhost(site, oldPrimary); err != nil {
+		return toolErr("regenerating vhost: " + err.Error()), nil
+	}
+
+	if site.Secured {
+		_ = certs.ReissueCertForWorktree(*site)
+	}
+
+	_ = podman.WriteContainerHosts()
+
+	if err := dns.WriteDnsmasqConfig(config.DnsmasqDir()); err != nil {
+		fmt.Printf("[WARN] updating dnsmasq config: %v\n", err)
+	}
+	_ = nginx.Reload()
+
+	if site.PrimaryDomain() != oldPrimary {
+		_ = envfile.SyncPrimaryDomain(site.Path, site.PrimaryDomain(), site.Secured)
+	}
+
+	return toolOK(fmt.Sprintf("Removed host alias %s from site %s (.lerd.yaml + live domains)", fullDomain, site.Name)), nil
 }
 
 func execSecure(args map[string]any) (any, *rpcError) {

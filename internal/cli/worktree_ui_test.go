@@ -236,13 +236,13 @@ func TestLogAutoBuildResolution(t *testing.T) {
 			name:     "worker explains opt-in and that no build runs",
 			kind:     "worker",
 			value:    "vite",
-			contains: []string{"Automatic", "asset worker", "\"vite\"", "opted-in", "replaces_build", "No `npm run build`"},
+			contains: []string{"Automatic", "asset worker", "\"vite\"", "opted-in", "replaces_build", "No build script will run"},
 		},
 		{
 			name:     "script reports the chosen npm script",
 			kind:     "script",
 			value:    "build",
-			contains: []string{"Automatic", "`npm run build`", "no asset worker opted in"},
+			contains: []string{"Automatic", "npm run build", "no asset worker opted in"},
 		},
 		{
 			name:     "skip lists candidate script names and warns about manifest",
@@ -254,7 +254,7 @@ func TestLogAutoBuildResolution(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			logAutoBuildResolution(&buf, c.kind, c.value)
+			logAutoBuildResolution(&buf, c.kind, c.value, t.TempDir())
 			got := buf.String()
 			for _, want := range c.contains {
 				if !strings.Contains(got, want) {
@@ -266,7 +266,7 @@ func TestLogAutoBuildResolution(t *testing.T) {
 
 	t.Run("unknown kind emits nothing", func(t *testing.T) {
 		var buf bytes.Buffer
-		logAutoBuildResolution(&buf, "weird", "x")
+		logAutoBuildResolution(&buf, "weird", "x", t.TempDir())
 		if buf.Len() != 0 {
 			t.Errorf("expected no output, got %q", buf.String())
 		}

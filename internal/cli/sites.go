@@ -82,7 +82,7 @@ func runSites(_ *cobra.Command, _ []string) error {
 	wide := width >= 120
 	headers := []string{"Domain", "PHP", "TLS", "Framework", "Status", "Path"}
 	if wide {
-		headers = []string{"Name", "Domain", "PHP", "Node", "TLS", "Framework", "Status", "Path"}
+		headers = []string{"Name", "Domain", "PHP", "JS", "TLS", "Framework", "Status", "Path"}
 	}
 	var rows [][]string
 	for _, o := range ordered {
@@ -119,7 +119,7 @@ func siteRows(s siteinfo.EnrichedSite, grouped, wide bool) [][]string {
 		if grouped {
 			name = "↳ grp " + truncate(s.Name, 14)
 		}
-		rows = append(rows, []string{name, truncate(s.PrimaryDomain(), 32), s.PHPVersion, s.NodeVersion, tls, s.FrameworkLabel, status, s.Path})
+		rows = append(rows, []string{name, truncate(s.PrimaryDomain(), 32), s.PHPVersion, jsVersionLabel(s), tls, s.FrameworkLabel, status, s.Path})
 		for _, d := range s.Domains[1:] {
 			rows = append(rows, []string{"↳ alias", truncate(d, 32), "", "", "", "", "", ""})
 		}
@@ -141,6 +141,20 @@ func siteRows(s siteinfo.EnrichedSite, grouped, wide bool) [][]string {
 		rows = append(rows, []string{"↳ " + truncate(wt.Domain, 24), s.PHPVersion, "—", "", "", wt.Path})
 	}
 	return rows
+}
+
+// jsVersionLabel returns the JS version string with its runtime name, e.g.
+// "Bun 1.2" or "Node 22". Empty when the site has no JS tooling.
+func jsVersionLabel(s siteinfo.EnrichedSite) string {
+	if s.NodeVersion == "" {
+		return ""
+	}
+	switch s.JSRuntime {
+	case "bun":
+		return "Bun " + s.NodeVersion
+	default:
+		return "Node " + s.NodeVersion
+	}
 }
 
 // printSiteCompact prints a site as two indented lines (plus its aliases and

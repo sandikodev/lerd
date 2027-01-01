@@ -24,14 +24,26 @@
       site
   );
 
-  const domains = $derived(
-    (current.domains || [current.domain]).map((d) =>
-      d.endsWith(suffix) ? d.slice(0, -suffix.length) : d
-    )
+  // Split domains into TLD domains (end with .{tld}) and external domains.
+  // TLD domains are shown as labels (e.g. "myapp" not "myapp.test").
+  // External domains are shown as-is (e.g. "custom.domain.com").
+  const allDomains = $derived(current.domains || [current.domain]);
+
+  const tldDomains = $derived(
+    allDomains
+      .filter((d) => d.endsWith(suffix))
+      .map((d) => d.slice(0, -suffix.length))
   );
+
+  const externalDomains = $derived(
+    allDomains.filter((d) => !d.endsWith(suffix))
+  );
+
   const conflicting = $derived(current.conflicting_domains || []);
 
   let newDomain = $state('');
+  let isExternal = $state(false);
+  let editSection = $state<'tld' | 'external' | null>(null);
   let editIndex = $state(-1);
   let editValue = $state('');
   let loading = $state(false);
@@ -61,16 +73,20 @@
     }
   }
 
-  function startEdit(i: number) {
+  function startEdit(section: 'tld' | 'external', i: number) {
+    editSection = section;
     editIndex = i;
-    editValue = domains[i];
+    editValue = section === 'tld' ? tldDomains[i] : externalDomains[i];
   }
   function cancelEdit() {
+    editSection = null;
     editIndex = -1;
     editValue = '';
   }
-  async function saveEdit(i: number) {
-    const oldName = domains[i];
+  async function saveEdit() {
+    if (editSection === null) return;
+    const domains = editSection === 'tld' ? tldDomains : externalDomains;
+    const oldName = domains[editIndex];
     const newName = editValue.trim().toLowerCase();
     if (!newName || newName === oldName) {
       cancelEdit();
@@ -83,23 +99,33 @@
     const name = newDomain.trim().toLowerCase();
     if (!name) return;
     await runAction(() => addDomain(current, name), m.domains_flash_added());
-    if (!error) newDomain = '';
+    if (!error) {
+      newDomain = '';
+      isExternal = false;
+    }
   }
-  async function remove(name: string) {
-    if (domains.length <= 1) {
+  async function remove(section: 'tld' | 'external', i: number) {
+    const domains = section === 'tld' ? tldDomains : externalDomains;
+    const totalDomains = tldDomains.length + externalDomains.length;
+    if (totalDomains <= 1) {
       error = m.domains_cannotRemoveLast();
       return;
     }
-    await runAction(() => removeDomain(current, name), m.domains_flash_removed());
+    await runAction(() => removeDomain(current, domains[i]), m.domains_flash_removed());
   }
   async function removeConflict(fullDomain: string) {
     const nameOnly = fullDomain.endsWith(suffix) ? fullDomain.slice(0, -suffix.length) : fullDomain;
     await runAction(() => removeDomain(current, nameOnly), m.domains_flash_removedYaml());
   }
+
+  // Determine if a value looks like a full domain (contains dots).
+  function looksLikeExternal(value: string): boolean {
+    return value.includes('.');
+  }
 </script>
 
 <Modal open title={m.domains_title()} onclose={closeModal}>
-  <div class="px-5 py-4 space-y-2 max-h-64 overflow-y-auto">
+  <div class="px-5 py-4 space-y-3 max-h-80 overflow-y-auto">
     {#each conflicting as c (c.domain)}
       <div class="flex items-center gap-2 group opacity-70">
         <svg class="w-4 h-4 text-amber-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -124,57 +150,127 @@
       </div>
     {/each}
 
-    {#each domains as dom, i (dom + ':' + i)}
-      <div class="flex items-center gap-2">
-        {#if editIndex !== i}
-          <div class="flex-1 min-w-0 flex items-center gap-1.5">
-            <span class="text-sm font-mono text-gray-700 dark:text-gray-300 truncate">{dom}</span>
-            <span class="text-sm text-gray-400 dark:text-gray-500 shrink-0">.{tld}</span>
-            {#if i === 0}
-              <span class="text-[10px] font-medium text-lerd-red bg-red-50 dark:bg-red-900/20 px-1.5 py-0.5 rounded-sm shrink-0">{m.domains_primary()}</span>
-            {/if}
-          </div>
-          <button
-            onclick={() => startEdit(i)}
-            class="text-gray-400 hover:text-lerd-red transition-colors"
-            title={m.common_edit()}
-          >
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/>
-            </svg>
-          </button>
-          {#if domains.length > 1}
-            <button
-              onclick={() => remove(dom)}
-              disabled={loading}
-              class="text-gray-400 hover:text-red-500 transition-colors disabled:opacity-50"
-              title={m.common_remove()}
-            >
-              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
-              </svg>
-            </button>
-          {/if}
-        {:else}
-          <input
-            bind:value={editValue}
-            onkeydown={(e) => {
-              if (e.key === 'Enter') saveEdit(i);
-              if (e.key === 'Escape') cancelEdit();
-            }}
-            class="flex-1 text-sm font-mono bg-transparent border border-lerd-red/50 rounded-sm px-2 py-1 text-gray-700 dark:text-gray-300 focus:outline-hidden focus:border-lerd-red"
-            disabled={loading}
-          />
-          <span class="text-sm text-gray-400 shrink-0">.{tld}</span>
-          <button onclick={() => saveEdit(i)} disabled={loading} class="text-emerald-500 hover:text-emerald-600 disabled:opacity-50" title={m.common_save()}>
-            <Icon name="check" class="w-4 h-4" />
-          </button>
-          <button onclick={cancelEdit} class="text-gray-400 hover:text-gray-600" title={m.common_cancel()}>
-            <Icon name="close" class="w-4 h-4" />
-          </button>
-        {/if}
+    <!-- TLD Domains section -->
+    {#if tldDomains.length > 0}
+      <div>
+        <div class="text-[11px] font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-1.5">
+          {tld} domains
+        </div>
+        <div class="space-y-1.5">
+          {#each tldDomains as dom, i (dom + ':' + i)}
+            <div class="flex items-center gap-2">
+              {#if editSection !== 'tld' || editIndex !== i}
+                <div class="flex-1 min-w-0 flex items-center gap-1.5">
+                  <span class="text-sm font-mono text-gray-700 dark:text-gray-300 truncate">{dom}</span>
+                  <span class="text-sm text-gray-400 dark:text-gray-500 shrink-0">.{tld}</span>
+                  {#if i === 0}
+                    <span class="text-[10px] font-medium text-lerd-red bg-red-50 dark:bg-red-900/20 px-1.5 py-0.5 rounded-sm shrink-0">{m.domains_primary()}</span>
+                  {/if}
+                </div>
+                <button
+                  onclick={() => startEdit('tld', i)}
+                  class="text-gray-400 hover:text-lerd-red transition-colors"
+                  title={m.common_edit()}
+                >
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/>
+                  </svg>
+                </button>
+                {#if tldDomains.length + externalDomains.length > 1}
+                  <button
+                    onclick={() => remove('tld', i)}
+                    disabled={loading}
+                    class="text-gray-400 hover:text-red-500 transition-colors disabled:opacity-50"
+                    title={m.common_remove()}
+                  >
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+                    </svg>
+                  </button>
+                {/if}
+              {:else}
+                <input
+                  bind:value={editValue}
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') saveEdit();
+                    if (e.key === 'Escape') cancelEdit();
+                  }}
+                  class="flex-1 text-sm font-mono bg-transparent border border-lerd-red/50 rounded-sm px-2 py-1 text-gray-700 dark:text-gray-300 focus:outline-hidden focus:border-lerd-red"
+                  disabled={loading}
+                />
+                <span class="text-sm text-gray-400 shrink-0">.{tld}</span>
+                <button onclick={saveEdit} disabled={loading} class="text-emerald-500 hover:text-emerald-600 disabled:opacity-50" title={m.common_save()}>
+                  <Icon name="check" class="w-4 h-4" />
+                </button>
+                <button onclick={cancelEdit} class="text-gray-400 hover:text-gray-600" title={m.common_cancel()}>
+                  <Icon name="close" class="w-4 h-4" />
+                </button>
+              {/if}
+            </div>
+          {/each}
+        </div>
       </div>
-    {/each}
+    {/if}
+
+    <!-- External Domains section -->
+    {#if externalDomains.length > 0}
+      <div>
+        <div class="text-[11px] font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-1.5">
+          External domains
+        </div>
+        <div class="space-y-1.5">
+          {#each externalDomains as dom, i (dom + ':' + i)}
+            <div class="flex items-center gap-2">
+              {#if editSection !== 'external' || editIndex !== i}
+                <div class="flex-1 min-w-0 flex items-center gap-1.5">
+                  <span class="text-sm font-mono text-gray-700 dark:text-gray-300 truncate">{dom}</span>
+                  <svg class="w-3 h-3 text-gray-400 dark:text-gray-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>
+                  </svg>
+                </div>
+                <button
+                  onclick={() => startEdit('external', i)}
+                  class="text-gray-400 hover:text-lerd-red transition-colors"
+                  title={m.common_edit()}
+                >
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/>
+                  </svg>
+                </button>
+                {#if tldDomains.length + externalDomains.length > 1}
+                  <button
+                    onclick={() => remove('external', i)}
+                    disabled={loading}
+                    class="text-gray-400 hover:text-red-500 transition-colors disabled:opacity-50"
+                    title={m.common_remove()}
+                  >
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+                    </svg>
+                  </button>
+                {/if}
+              {:else}
+                <input
+                  bind:value={editValue}
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') saveEdit();
+                    if (e.key === 'Escape') cancelEdit();
+                  }}
+                  class="flex-1 text-sm font-mono bg-transparent border border-lerd-red/50 rounded-sm px-2 py-1 text-gray-700 dark:text-gray-300 focus:outline-hidden focus:border-lerd-red"
+                  disabled={loading}
+                />
+                <button onclick={saveEdit} disabled={loading} class="text-emerald-500 hover:text-emerald-600 disabled:opacity-50" title={m.common_save()}>
+                  <Icon name="check" class="w-4 h-4" />
+                </button>
+                <button onclick={cancelEdit} class="text-gray-400 hover:text-gray-600" title={m.common_cancel()}>
+                  <Icon name="close" class="w-4 h-4" />
+                </button>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/if}
   </div>
 
   <div class="px-5 py-3 border-t border-gray-100 dark:border-lerd-border">
@@ -182,14 +278,26 @@
       <input
         type="text"
         bind:value={newDomain}
-        placeholder={m.domains_add()}
+        placeholder={isExternal ? 'custom.domain.com' : m.domains_add()}
         onkeydown={(e) => e.key === 'Enter' && add()}
+        oninput={(e) => { isExternal = looksLikeExternal((e.target as HTMLInputElement).value); }}
         disabled={loading}
         class="flex-1 text-sm font-mono bg-transparent border border-gray-200 dark:border-lerd-border rounded-sm px-2 py-1.5 text-gray-700 dark:text-gray-300 placeholder-gray-400 dark:placeholder-gray-600 focus:outline-hidden focus:border-lerd-red/50"
       />
-      <span class="text-sm text-gray-400 shrink-0">.{tld}</span>
+      {#if isExternal}
+        <span class="text-[11px] text-gray-400 dark:text-gray-500 shrink-0 whitespace-nowrap">external</span>
+      {:else}
+        <span class="text-sm text-gray-400 shrink-0">.{tld}</span>
+      {/if}
       <DetailButton tone="primary" onclick={add} disabled={loading || !newDomain.trim()}>{m.common_add()}</DetailButton>
     </div>
+    <p class="text-[11px] text-gray-400 dark:text-gray-500 mt-1.5">
+      {#if isExternal}
+        External domains need manual DNS setup (/etc/hosts or real DNS).
+      {:else}
+        Enter a label to add as {tld} domain, or a full domain for external alias.
+      {/if}
+    </p>
   </div>
 
   {#if flash}
